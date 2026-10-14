@@ -3,15 +3,13 @@
 加载nuScenes指定样本，执行前向推理，导出输入张量、中间特征、模型输出与元数据
 
 示例：
-    python export_fixture.py \
-      --cfg configs/centerfusion_debug.yaml \
+    python scripts/export_fixture.py \
+      --cfg third_party/CenterFusionDetect3D/configs/centerfusion_debug.yaml \
       --split mini_val \
       --sample-token <你选定的sample_token> \
       --sensor CAM_FRONT \
-      --checkpoint checkpoints/centerfusion.pth \
-      --output-dir fixtures
+      --checkpoint output/CenterFusionDebug/<run>/model_last.pt
 """
-import _init_paths
 import argparse
 import json
 import os
@@ -20,6 +18,17 @@ from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
 import torch
+from _centerfusion import (
+    CENTERFUSION_ROOT,
+    OUTPUT_ROOT,
+    bootstrap_centerfusion,
+    configure_centerfusion_paths,
+    input_path,
+    output_path,
+)
+
+bootstrap_centerfusion()
+
 from config import config, updateConfig, updateDatasetAndModelConfig
 from dataset import getDataset
 from model import fusionDecode, getModel, loadModel
@@ -31,12 +40,14 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="Export one CenterFusion deployment fixture from a nuScenes sample"
     )
-    parser.add_argument("--cfg", default="configs/centerfusion_debug.yaml")
+    parser.add_argument(
+        "--cfg", default=str(CENTERFUSION_ROOT / "configs" / "centerfusion_debug.yaml")
+    )
     parser.add_argument("--split", default="mini_val")
     parser.add_argument("--sample-token", required=True)
     parser.add_argument("--sensor", default="CAM_FRONT")
     parser.add_argument("--checkpoint", default=None)
-    parser.add_argument("--output-dir", default=None)
+    parser.add_argument("--output-dir", default=str(OUTPUT_ROOT / "fixtures"))
     return parser.parse_args()
 
 
@@ -62,13 +73,14 @@ def find_image(dataset, sample_token, sensor):
 def main():
     """主流程：加载配置、模型、数据集样本，执行推理，导出fixture文件集合"""
     args = parse_args()
-    updateConfig(config, SimpleNamespace(cfg=args.cfg, opts=[]))
+    updateConfig(config, SimpleNamespace(cfg=str(input_path(args.cfg)), opts=[]))
+    configure_centerfusion_paths(config)
     dataset_class = getDataset(config.DATASET.DATASET)
     updateDatasetAndModelConfig(config, dataset_class)
 
     if args.checkpoint:
         config.defrost()
-        config.MODEL.LOAD_DIR = args.checkpoint
+        config.MODEL.LOAD_DIR = str(input_path(args.checkpoint))
         config.freeze()
 
     if not config.MODEL.LOAD_DIR:
@@ -114,7 +126,7 @@ def main():
         calib,
     )
 
-    base_out = Path(args.output_dir) if args.output_dir is not None else Path("output/fixtures")
+    base_out = output_path(args.output_dir)
     fixture_dir = base_out / f"{args.split}_{args.sensor}_{image_info['id']}"
     fixture_dir.mkdir(parents=True, exist_ok=True)
 

@@ -7,13 +7,12 @@ frustum(stage1预测, pc_dep, calib) -> pc_hm 应用层/CUDA动态逻辑
 stage2(feature, pc_hm) -> 融合后第二阶段预测
 
 使用示例：
-    python src/export_onnx_modules.py \
-        --cfg configs/centerfusion_debug.yaml \
-        --fixture-dir fixtures/mini_val_CAM_FRONT_187 \
+    python scripts/export_onnx_modules.py \
+        --cfg third_party/CenterFusionDetect3D/configs/centerfusion_debug.yaml \
+        --fixture-dir output/fixtures/mini_val_CAM_FRONT_187 \
         --output-dir output/onnx/mini_val_CAM_FRONT_187 \
         --verify
 """
-import _init_paths
 import argparse
 import json
 from pathlib import Path
@@ -21,6 +20,17 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 from torch import nn
+from _centerfusion import (
+    CENTERFUSION_ROOT,
+    OUTPUT_ROOT,
+    bootstrap_centerfusion,
+    configure_centerfusion_paths,
+    input_path,
+    output_path,
+)
+
+bootstrap_centerfusion()
+
 from config import config, updateConfig, updateDatasetAndModelConfig
 from dataset import getDataset
 from model import getModel, loadModel
@@ -79,7 +89,9 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="Export and verify CenterFusion backbone/stage heads as ONNX"
     )
-    parser.add_argument("--cfg", default="configs/centerfusion_debug.yaml")
+    parser.add_argument(
+        "--cfg", default=str(CENTERFUSION_ROOT / "configs" / "centerfusion_debug.yaml")
+    )
     parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--fixture-dir", required=True)
     parser.add_argument("--output-dir", default=None)
@@ -143,9 +155,10 @@ def verify_graph(path, inputs, expected, input_names):
 
 def main():
     args = parse_args()
-    fixture_dir = Path(args.fixture_dir)
+    fixture_dir = input_path(args.fixture_dir)
     manifest = json.loads((fixture_dir / "manifest.json").read_text())
-    updateConfig(config, SimpleNamespace(cfg=args.cfg, opts=[]))
+    updateConfig(config, SimpleNamespace(cfg=str(input_path(args.cfg)), opts=[]))
+    configure_centerfusion_paths(config)
     dataset_class = getDataset(config.DATASET.DATASET)
     updateDatasetAndModelConfig(config, dataset_class)
 
@@ -153,14 +166,15 @@ def main():
     checkpoint = args.checkpoint or fixture_checkpoint or config.MODEL.LOAD_DIR
     if not checkpoint:
         raise ValueError("No checkpoint specified by --checkpoint, fixture manifest, or config")
-    if not Path(checkpoint).is_file():
+    checkpoint = input_path(checkpoint)
+    if not checkpoint.is_file():
         raise FileNotFoundError(
             f"Checkpoint for this fixture does not exist: {checkpoint}. "
             "Pass --checkpoint only when intentionally validating a new model."
         )
-    if checkpoint != config.MODEL.LOAD_DIR:
+    if str(checkpoint) != config.MODEL.LOAD_DIR:
         config.defrost()
-        config.MODEL.LOAD_DIR = checkpoint
+        config.MODEL.LOAD_DIR = str(checkpoint)
         config.freeze()
 
     model = getModel(config)
@@ -214,7 +228,7 @@ def main():
             stage1_reference = stage1(features)
             stage2_reference = stage2(features, pc_hm)
 
-    output_dir = Path(args.output_dir or f"output/onnx/{fixture_dir.name}")
+    output_dir = output_path(args.output_dir or OUTPUT_ROOT / "onnx" / fixture_dir.name)
     output_dir.mkdir(parents=True, exist_ok=True)
     np.save(output_dir / "features.npy", features.detach().cpu().numpy())
 

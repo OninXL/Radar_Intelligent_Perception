@@ -7,8 +7,8 @@ nuScenes 相机‑雷达代表性样本筛选脚本，用于导出部署测试�
 
 使用示例：
     # 筛选CAM_FRONT摄像头mini_val子集，近距15‑40m，中距40‑60m，输出Top20候选样本
-    python src/select_fixture_candidates.py \
-        --cfg configs/centerfusion_debug.yaml \
+    python scripts/select_fixture_candidates.py \
+        --cfg third_party/CenterFusionDetect3D/configs/centerfusion_debug.yaml \
         --split mini_val \
         --sensor CAM_FRONT \
         --top-k 20 \
@@ -16,7 +16,6 @@ nuScenes 相机‑雷达代表性样本筛选脚本，用于导出部署测试�
         --near-max 40 \
         --mid-max 60
 """
-import _init_paths
 import argparse
 import csv
 import json
@@ -26,6 +25,17 @@ from pathlib import Path
 from types import SimpleNamespace
 import cv2
 import numpy as np
+from _centerfusion import (
+    CENTERFUSION_ROOT,
+    OUTPUT_ROOT,
+    bootstrap_centerfusion,
+    configure_centerfusion_paths,
+    input_path,
+    output_path,
+)
+
+bootstrap_centerfusion()
+
 from config import config, updateConfig, updateDatasetAndModelConfig
 from lib.config.utils import updateConfigHeadsWeights
 from dataset import getDataset
@@ -49,7 +59,9 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="为部署测试用例筛选具有代表性的相机‑雷达样本"
     )
-    parser.add_argument("--cfg", default="configs/centerfusion_debug.yaml")
+    parser.add_argument(
+        "--cfg", default=str(CENTERFUSION_ROOT / "configs" / "centerfusion_debug.yaml")
+    )
     parser.add_argument("--split", default="mini_val")
     parser.add_argument("--sensor", default="CAM_FRONT")
     parser.add_argument("--top-k", type=int, default=20)
@@ -209,7 +221,8 @@ def main():
     5. 导出csv表格、json清单、拼接预览图
     """
     args = parse_args()
-    updateConfig(config, SimpleNamespace(cfg=args.cfg, opts=[]))
+    updateConfig(config, SimpleNamespace(cfg=str(input_path(args.cfg)), opts=[]))
+    configure_centerfusion_paths(config)
     dataset_class = getDataset(config.DATASET.DATASET)
     config.defrost()
     out_size = [128, 128]
@@ -226,7 +239,9 @@ def main():
     sensor_id = sensor_ids[args.sensor]
     categories = {item["id"]: item["name"] for item in dataset.coco.dataset["categories"]}
 
-    output_dir = Path(args.output_dir or f"output/fixture_candidates/{args.split}_{args.sensor}")
+    output_dir = output_path(
+        args.output_dir or OUTPUT_ROOT / "fixture_candidates" / f"{args.split}_{args.sensor}"
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
 
     candidates = []
