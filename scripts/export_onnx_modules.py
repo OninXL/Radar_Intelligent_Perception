@@ -1,16 +1,16 @@
 """
-导出CenterFusion各静态CNN模块为可独立测试的ONNX模型图，动态视锥关联逻辑不导出至ONNX
-流程拆分：
-backbone(image) -> feature 骨干特征
-stage1(feature) -> 第一阶段视觉预测
-frustum(stage1预测, pc_dep, calib) -> pc_hm 应用层/CUDA动态逻辑
-stage2(feature, pc_hm) -> 融合后第二阶段预测
+导出 CenterFusion 各静态 CNN 模块为可独立测试的 ONNX 模型图，动态视锥关联逻辑不导出至 ONNX
+CenterFusion 流程拆分:
+1.backbone: 输入 image -> 输出 feature 骨干特征 (默认DLA骨干使用torchvision::deform_conv2d, 需要自定义ONNX/TensorRT插件才能导出)
+2.stage1: feature 特征输入 -> 输出第一阶段视觉预测结果
+3.frustum: 输入 stage1 预测结果, pc_dep, calib -> 输出 pc_hm 应用层/CUDA动态逻辑结果
+4.stage2: 输入 feature 和 pc_hm -> 输出融合后第二阶段预测结果
 
 使用示例：
     python scripts/export_onnx_modules.py \
-        --cfg third_party/CenterFusionDetect3D/configs/centerfusion_debug.yaml \
-        --fixture-dir output/fixtures/mini_val_CAM_FRONT_187 \
-        --output-dir output/onnx/mini_val_CAM_FRONT_187 \
+        --cfg <CenterFusion 配置文件路径> \
+        --fixture-dir <由 export_fixture 导出的目录 (内部包含 .npy 文件及 PyTorch 的导出参考值)> \
+        --output-dir <生成文件导出路径> \
         --verify
 """
 import argparse

@@ -1,11 +1,14 @@
 """
-读取stage1 网络输出、`pc_dep`雷达投影图、标定矩阵`calib`
+读取 PyTorch 或 TensorRT 的 stage1 网络输出(.npz)、`pc_dep`雷达投影图(.npy)、`calib`标定矩阵(.npy)
 用原始 PyTorch 实现的`getPcFrustumHeatmap`复现`pc_hm`，与 fixture 中完整模型 Hook 的真值`layer0_pc_hm_full`做逐元素比对
 用于确认`getPcFrustumHeatmap`本身逻辑正确性
 
-Example:
+使用示例:
     python scripts/verify_frustum_association.py \
-        --fixture-dir output/fixtures/mini_val_CAM_FRONT_187
+        --fixture-dir <由 export_fixture 导出的目录 (内部包含 .npy 文件及 PyTorch 的导出参考值)> \
+        --stage1-outputs <stage1 输出的 .npz 文件路径 (可以是 PyTorch 输出或 TensorRT 输出的)> \
+        --output-dir <生成文件导出路径> \
+        --device cuda
 """
 
 import argparse
@@ -41,6 +44,7 @@ def parse_args():
         "--cfg", default=str(CENTERFUSION_ROOT / "configs" / "centerfusion_debug.yaml")
     )
     parser.add_argument("--fixture-dir", required=True)
+    parser.add_argument("--stage1-outputs", default=None)
     parser.add_argument("--output-dir", default=None)
     parser.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     parser.add_argument("--atol", type=float, default=1e-6)
@@ -85,16 +89,27 @@ def main():
     with np.load(fixture_file) as archive:
         missing = [
             f"layer0_{name}"
-            for name in [*FRUSTUM_STAGE1_NAMES, "pc_hm_full"]
+            for name in ["pc_hm_full"]
             if f"layer0_{name}" not in archive
         ]
         if missing:
             raise KeyError(f"Fixture lacks required frustum tensors: {missing}")
+        expected = archive["layer0_pc_hm_full"].copy()
+
+    stage1_file = input_path(args.stage1_outputs) if args.stage1_outputs else fixture_file
+    with np.load(stage1_file) as archive:
+        key_prefix = "" if args.stage1_outputs else "layer0_"
+        missing = [
+            f"{key_prefix}{name}"
+            for name in FRUSTUM_STAGE1_NAMES
+            if f"{key_prefix}{name}" not in archive
+        ]
+        if missing:
+            raise KeyError(f"Stage 1 outputs lack required frustum tensors: {missing}")
         stage1 = {
-            name: torch.from_numpy(archive[f"layer0_{name}"]).float().to(device)
+            name: torch.from_numpy(archive[f"{key_prefix}{name}"]).float().to(device)
             for name in FRUSTUM_STAGE1_NAMES
         }
-        expected = archive["layer0_pc_hm_full"].copy()
 
     pc_dep = torch.from_numpy(np.load(fixture_dir / "pc_dep.npy")).float().to(device)
     calib = torch.from_numpy(np.load(fixture_dir / "calib.npy")).float().to(device)
@@ -107,6 +122,7 @@ def main():
     abs_error = np.abs(expected - actual)
     result = {
         "fixture": str(fixture_dir),
+        "stage1_outputs": str(stage1_file),
         "device": str(device),
         "shape": list(actual.shape),
         "atol": args.atol,

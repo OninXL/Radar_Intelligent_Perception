@@ -1,14 +1,15 @@
 """
-导出CenterFusion单样本推理fixture，用于部署一致性校验
-加载nuScenes指定样本，执行前向推理，导出输入张量、中间特征、模型输出与元数据
+导出 CenterFusion 单样本推理 fixture，用于部署一致性校验
+加载 nuScenes 指定样本，执行前向推理，导出输入张量、中间特征、模型输出与元数据
 
-示例：
+使用示例：
     python scripts/export_fixture.py \
-      --cfg third_party/CenterFusionDetect3D/configs/centerfusion_debug.yaml \
-      --split mini_val \
-      --sample-token <你选定的sample_token> \
-      --sensor CAM_FRONT \
-      --checkpoint output/CenterFusionDebug/<run>/model_last.pt
+        --cfg <CenterFusion 的配置文件路径> \
+        --split mini_val \
+        --sample-token <选定的 sample_token> \
+        --sensor CAM_FRONT \
+        --checkpoint <CenterFusion 的模型权重路径 (.pt/.pth)> \
+        --output-dir <生成 fixture 文件导出路径>
 """
 import argparse
 import json
@@ -45,7 +46,7 @@ def parse_args():
     )
     parser.add_argument("--split", default="mini_val")
     parser.add_argument("--sample-token", required=True)
-    parser.add_argument("--sensor", default="CAM_FRONT")
+    parser.add_argument("--sensor", default="CAM_FRONT", choices=["CAM_FRONT", "CAM_FRONT_RIGHT", "CAM_BACK_RIGHT", "CAM_BACK", "CAM_BACK_LEFT", "CAM_FRONT_LEFT"])
     parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--output-dir", default=str(OUTPUT_ROOT / "fixtures"))
     return parser.parse_args()
