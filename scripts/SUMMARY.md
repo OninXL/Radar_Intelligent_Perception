@@ -27,16 +27,17 @@ network。
 | Orin | Stage 1 TensorRT engine | 已构建并导出七个输出 `.npz` |
 | Orin | TensorRT Stage 1 -> Python Frustum -> `pc_hm` | 最大误差 `0`，非零元素数均为 `2364` |
 | Orin | Stage 2 TensorRT engine | 已构建并导出四个输出 `.npz` |
-| Orin | `Stage 1 TRT -> Frustum -> Stage 2 TRT -> 原始 decode` | 100 个 NMS/top-K proposal 的类别/位置完全一致；`score >= 0.3` 的 19 个检测集合一致；所有最终字段通过 |
+| Orin | `Stage 1 TRT -> Python Frustum -> Stage 2 TRT -> 原始 decode` | 100 个 NMS/top-K proposal 的类别/位置完全一致；`score >= 0.3` 的 19 个检测集合一致；所有最终字段通过 |
+| Orin | `Stage 1 TRT -> C++ Frustum -> Stage 2 TRT -> C++ decode` | 原生 C++ 流水线已打通，CSV 与完整 PyTorch decode 的已导出字段全部通过 |
 
 Stage 1、Stage 2 的逐元素 TensorRT 报告使用 `atol=rtol=1e-3`。部分未被
 Frustum/top-K 使用的位置会超出该严格门限，因此不能仅以整张 feature map
 的 `allclose` 判定最终检测是否变化。Stage 1 经过 Frustum 后 `pc_hm` 完全
 一致，说明当前 fixture 的候选框选择和雷达关联未受这些误差影响。
 
-当前尚未完成完整模型 TensorRT 化：DLA-34 Backbone 使用
-`torchvision::deform_conv2d`，需要 TensorRT DeformConv plugin 或替换骨干；
-Frustum 和 decode 还需在最终 C++/CUDA 应用中实现并做端到端验证。
+当前原生 C++ 链路的边界是 `features`：Frustum 与 decode/postprocess 已完成并完成
+fixture 验证。完整模型 TensorRT 化尚未完成，因为 DLA-34 Backbone 使用
+`torchvision::deform_conv2d`，需要 TensorRT DeformConv plugin 或替换可部署骨干。
 
 ## 目录与交接文件
 
@@ -69,6 +70,12 @@ output/orin/tensorrt/mini_val_CAM_FRONT_187/
 output/orin/frustum/mini_val_CAM_FRONT_187/
   pc_hm_reconstructed.npy
   verification.json
+
+output/orin/native_pipeline/mini_val_CAM_FRONT_187/
+  pc_hm.f32.bin                         # C++ Frustum 输出，Stage 2 输入
+  detections.csv                        # C++ 最终 Detection[] 的 CSV 序列化
+  native_verification.json              # CSV 对完整 PyTorch decode 的验证报告
+  native_comparison_2d.jpg              # PyTorch/C++ 原图检测框对照图
 ```
 
 TensorRT serialized engine 与 Orin 的 GPU 架构、TensorRT/CUDA 版本相关，必须
@@ -257,24 +264,51 @@ python scripts/verify_decode_pipeline.py \
 命令加入 `--visualize` 会额外输出 `decoded_comparison_2d.jpg` 与
 `decoded_comparison_bev.jpg`，分别左右比较 PyTorch/TRT 的原图 2D 检测框和 BEV 3D 框。
 
-## C++ CPU 基线
+## C++ 原生流水线验证
 
-`src/centerfusion_cpu_postprocess/` 是独立的 C++17 工程，当前不依赖 TensorRT、CUDA、
-OpenCV、PyTorch 或 nuScenes SDK。它以连续 `float32` NCHW buffer 为接口，已实现单 batch
-的 Stage 1 NMS/top-K、Frustum Association、Stage 2 采样和 decode/postprocess；Frustum
-保留原始 Python 的候选遍历与覆盖顺序。其 synthetic smoke test 已通过：
+`src/centerfusion_trt_runtime/` 已将两个 TensorRT engine 与 C++ Frustum、C++ decode
+连接为 `NativePipeline`。固定 fixture 的 CLI 从预计算 `features`、`pc_dep` 与标定开始，
+生成 `pc_hm.f32.bin` 和 `detections.csv`。
 
 ```bash
-cmake -S src/centerfusion_cpu_postprocess -B build/centerfusion_cpu_postprocess
-cmake --build build/centerfusion_cpu_postprocess
-ctest --test-dir build/centerfusion_cpu_postprocess --output-on-failure
+cmake -S src/centerfusion_trt_runtime -B build/centerfusion_trt_runtime
+cmake --build build/centerfusion_trt_runtime --parallel
+ctest --test-dir build/centerfusion_trt_runtime --output-on-failure
+
+build/centerfusion_trt_runtime/centerfusion_native_pipeline \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1.fp32.engine \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/stage2.fp32.engine \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1_features.fp32.bin \
+  output/server/fixtures/mini_val_CAM_FRONT_187/pc_dep.npy \
+  output/server/fixtures/mini_val_CAM_FRONT_187/calib.npy \
+  1600 900 \
+  output/orin/native_pipeline/mini_val_CAM_FRONT_187
+
+python scripts/verify_native_pipeline.py \
+  --fixture-dir output/server/fixtures/mini_val_CAM_FRONT_187 \
+  --detections output/orin/native_pipeline/mini_val_CAM_FRONT_187/detections.csv \
+  --visualize --fail-on-mismatch
 ```
 
-## 下一步
+该验证将 C++ CSV 与 PyTorch `decoded_outputs.npz` 逐排名对比。当前结果：100 个类别完全
+一致；`score >= 0.3` 的检测集合均为 19 条；2D 框最大误差 `0.0347 px`；深度与 3D
+中心最大误差 `0.0130 m`；朝向最大误差 `6.3e-05 rad`；速度最大误差 `2.83e-04`。
+C++ Frustum 生成的 `pc_hm` 与 Python 参考最大绝对误差为 `5.96e-08`。
 
-1. 为 `src/centerfusion_cpu_postprocess/` 添加现有 fixture 的二进制输入适配器，逐项比较
-   C++ 的 `pc_hm`、proposal 和最终 decoded 输出；不需要新增 fixture。
-2. 在 C++ fixture 验证通过后，接入 TensorRT 的 device/host buffer；仅当 profile 证明
-   Frustum 是瓶颈时，再将它替换为保持覆盖顺序的 CUDA 实现。
-3. 为 DLA-34 Backbone 解决 DeformConv TensorRT plugin，或替换可部署骨干；完成后
-   才能从原始图像实现全 TensorRT/原生端到端推理。
+CSV 为可读的最终结果接口，但未覆盖 `Detection` 内的尺寸、amodal offset、属性 logits 和
+3D 八角点。内存接口保留这些字段；若需要文件级全字段回归，应增加结构化 JSON 或二进制
+调试导出。
+
+## 推进顺序
+
+1. 建立多样本**等价性回归集**：从已有候选样本中挑选不同类别、距离、遮挡和雷达点密度的
+   样本，逐样本导出 fixture，复用当前 C++ 验证器检查 `pc_hm`、候选排序和最终字段。该步骤
+   检查部署实现的泛化正确性，规模可先控制在 20 至 50 个样本。
+2. 进行 Backbone TensorRT 化的可行性实现与逐层/最终 `features` 对齐验证。它是当前从原始
+   图像端到端部署的唯一主链缺口；重点是 DLA-34 的 `torchvision::deform_conv2d` 对应的
+   TensorRT plugin 或经过精度重新验证的可部署替代骨干。
+3. Backbone 接通、图像预处理与雷达预处理纳入同一原生 runner 后，在完整验证集执行 nuScenes
+   官方评测，报告 mAP、NDS 和各类别/距离分段指标。此时指标才代表完整部署系统，而不是
+   “PyTorch Backbone + 原生后半段”的混合链路。
+4. 基于端到端 profile 决定是否将 Frustum 改为 CUDA。当前 CPU 版本先保证了语义正确性，
+   且 GPU/CPU 往返是否值得消除应由耗时数据决定。
