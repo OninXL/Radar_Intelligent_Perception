@@ -27,6 +27,7 @@ network。
 | Orin | Stage 1 TensorRT engine | 已构建并导出七个输出 `.npz` |
 | Orin | TensorRT Stage 1 -> Python Frustum -> `pc_hm` | 最大误差 `0`，非零元素数均为 `2364` |
 | Orin | Stage 2 TensorRT engine | 已构建并导出四个输出 `.npz` |
+| Orin | `Stage 1 TRT -> Frustum -> Stage 2 TRT -> 原始 decode` | 100 个 NMS/top-K proposal 的类别/位置完全一致；`score >= 0.3` 的 19 个检测集合一致；所有最终字段通过 |
 
 Stage 1、Stage 2 的逐元素 TensorRT 报告使用 `atol=rtol=1e-3`。部分未被
 Frustum/top-K 使用的位置会超出该严格门限，因此不能仅以整张 feature map
@@ -231,13 +232,49 @@ python scripts/verify_stage2_tensorrt.py \
   --output-dir output/orin/tensorrt/mini_val_CAM_FRONT_187
 ```
 
+## Orin：完整 decode 验证
+
+`verify_decode_pipeline.py` 不执行 TensorRT engine，而是读取以上两个验证器保存的
+Stage 1/Stage 2 输出，运行原始 CenterFusion `fusionDecode` 和 `postProcess`，再与
+fixture 中完整 PyTorch 模型保存的 `decoded_outputs.npz` 比较。它先严格比较 NMS 后
+top-K proposal 的类别和 feature-map 位置，再比较最终 2D/3D 框、深度、朝向、速度和
+nuScenes 属性。`centers` 和 2D `bboxes` 使用 `0.1` 原图像素绝对容差，其余连续量
+沿用 `atol=rtol=1e-3`。
+
+```bash
+python scripts/verify_decode_pipeline.py \
+  --fixture-dir output/server/fixtures/mini_val_CAM_FRONT_187 \
+  --stage1-outputs output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1_tensorrt_outputs.npz \
+  --stage2-outputs output/orin/tensorrt/mini_val_CAM_FRONT_187/stage2_tensorrt_outputs.npz \
+  --output-dir output/orin/decode/mini_val_CAM_FRONT_187 \
+  --fail-on-mismatch
+```
+
+当前 fixture 的结果：proposal source location 完全一致，`score >= 0.3` 的候选数均为
+`19`；最大 2D 框误差为 `0.031` 原图像素。结果写入
+`decoded_tensorrt_outputs.npz` 和 `decode_verification.json`。
+
+命令加入 `--visualize` 会额外输出 `decoded_comparison_2d.jpg` 与
+`decoded_comparison_bev.jpg`，分别左右比较 PyTorch/TRT 的原图 2D 检测框和 BEV 3D 框。
+
+## C++ CPU 基线
+
+`src/centerfusion_cpu_postprocess/` 是独立的 C++17 工程，当前不依赖 TensorRT、CUDA、
+OpenCV、PyTorch 或 nuScenes SDK。它以连续 `float32` NCHW buffer 为接口，已实现单 batch
+的 Stage 1 NMS/top-K、Frustum Association、Stage 2 采样和 decode/postprocess；Frustum
+保留原始 Python 的候选遍历与覆盖顺序。其 synthetic smoke test 已通过：
+
+```bash
+cmake -S src/centerfusion_cpu_postprocess -B build/centerfusion_cpu_postprocess
+cmake --build build/centerfusion_cpu_postprocess
+ctest --test-dir build/centerfusion_cpu_postprocess --output-on-failure
+```
+
 ## 下一步
 
-1. 用 `Stage 1 TRT -> Frustum -> Stage 2 TRT` 的输出进入原始 decode，比较 top-K
-   proposal、类别、2D/3D 框、深度、朝向、速度和属性，以判定局部 feature map
-   误差是否影响真实检测。
-2. 导出多个 fixture，至少覆盖无有效雷达点、低置信度、稀疏/密集目标等情况。
-3. 将 Frustum Association 与 decode 迁移到部署侧 C++/CUDA，并复用 fixture 做
-   输入输出验证。
-4. 为 DLA-34 Backbone 解决 DeformConv TensorRT plugin，或替换可部署骨干；完成后
+1. 为 `src/centerfusion_cpu_postprocess/` 添加现有 fixture 的二进制输入适配器，逐项比较
+   C++ 的 `pc_hm`、proposal 和最终 decoded 输出；不需要新增 fixture。
+2. 在 C++ fixture 验证通过后，接入 TensorRT 的 device/host buffer；仅当 profile 证明
+   Frustum 是瓶颈时，再将它替换为保持覆盖顺序的 CUDA 实现。
+3. 为 DLA-34 Backbone 解决 DeformConv TensorRT plugin，或替换可部署骨干；完成后
    才能从原始图像实现全 TensorRT/原生端到端推理。
