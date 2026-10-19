@@ -105,3 +105,54 @@ python scripts/verify_native_pipeline.py \
 接收 Backbone 生成的 `features` 与雷达预处理生成的 `pc_dep`。当前版本保留 Stage 1
 输出 D2H 和 `pc_hm` H2D 传输，以保持 CPU Frustum 的实现简单并验证数值语义；这属于
 实现方式，不改变 `NativePipeline` 的外部输入输出契约。
+
+## 批量 Fixture 运行
+
+`centerfusion_native_batch_pipeline` 为 batch fixture 复用同一对 TensorRT engine 和执行
+上下文。它读取每个 fixture 的 `features.npy`、`pc_dep.npy`、`calib.npy` 与 `manifest.json`，
+按 fixture 名写入结果目录。`--max-samples` 以 `sample_token` 为单位限制数量，选中的每个
+时间戳会包含该批量导出中的全部相机；`--skip-complete` 可在中断后跳过已有完整输出。
+
+```bash
+# 先运行两个时间戳的六相机冒烟验证。
+build/centerfusion_trt_runtime/centerfusion_native_batch_pipeline \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1.fp32.engine \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/stage2.fp32.engine \
+  output/server/batch_fixtures/mini_val_model_last \
+  output/orin/native_batch/mini_val_model_last \
+  --max-samples 2
+
+# 冒烟验证通过后，继续完整 mini_val；已完成的 fixture 不会重复运行。
+build/centerfusion_trt_runtime/centerfusion_native_batch_pipeline \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1.fp32.engine \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/stage2.fp32.engine \
+  output/server/batch_fixtures/mini_val_model_last \
+  output/orin/native_batch/mini_val_model_last \
+  --skip-complete
+```
+
+每个输出 fixture 包含：
+
+| 文件 | 内容 |
+| --- | --- |
+| `pc_hm.f32.bin` | C++ Frustum 输出，shape 为 `[1, 3, 112, 200]` |
+| `detections.csv` | 人工查看用的部分字段 CSV |
+| `detections.json` | `Detection` 全字段，包括尺寸、属性 logits 和 3D 八角点 |
+
+输出根目录还会写入 `batch_run_summary.json`，记录完成、跳过和失败的 fixture。`detections.json`
+是后续逐字段批量回归及转换为官方 nuScenes `results.json` 的唯一检测结果输入；不要从 CSV
+反推未导出的字段。
+
+服务器端使用以下命令汇总逐 fixture 误差：
+
+```bash
+python scripts/verify_native_batch.py \
+  --fixtures-root output/server/batch_fixtures/mini_val_model_last \
+  --native-root output/orin/native_batch/mini_val_model_last \
+  --output-dir output/server/batch_verification/mini_val_model_last \
+  --max-samples 2 \
+  --fail-on-mismatch
+```
+
+该验证会比较全部 decode 字段和 `pc_hm`，并在 `batch_verification.json` 中报告总体及按相机
+分组的最大误差、最差 fixture 与失败列表。
