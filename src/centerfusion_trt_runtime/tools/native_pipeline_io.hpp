@@ -1,6 +1,6 @@
 #pragma once
 
-#include "centerfusion_cpu_postprocess/centerfusion_cpu_postprocess.hpp"
+#include "centerfusion_trt_runtime/trt_pipeline.hpp"
 
 #include <array>
 #include <cstdint>
@@ -157,6 +157,70 @@ inline void WriteRaw(const std::filesystem::path& path, const std::vector<float>
   if (!output.write(reinterpret_cast<const char*>(values.data()), values.size() * sizeof(float))) {
     throw std::runtime_error("写入文件失败: " + path.string());
   }
+}
+
+// 写出诊断张量，并保持统一的 [1,C,H,W] 二进制布局。
+inline void WriteDebugTensor(
+    const std::filesystem::path& directory, const char* name, const Tensor& tensor) {
+  WriteRaw(directory / (std::string(name) + ".f32.bin"), tensor.values);
+}
+
+// 写出候选框来源位置，帮助判断 Top-K 重排是否来自 Stage1 热图。
+inline void WriteProposalsJson(
+    std::ostream& output, const std::vector<Proposal>& proposals) {
+  output << '[';
+  for (std::size_t index = 0; index < proposals.size(); ++index) {
+    const Proposal& proposal = proposals[index];
+    if (index != 0) output << ',';
+    output << "{\"rank\":" << index << ",\"score\":" << proposal.score
+           << ",\"class_id\":" << proposal.class_id << ",\"x\":" << proposal.x
+           << ",\"y\":" << proposal.y << ",\"index\":" << proposal.index << '}';
+  }
+  output << ']';
+}
+
+// 单样本诊断模式导出原始 heads 和候选列表，便于在服务器逐阶段比对。
+inline void WritePipelineDebugOutputs(
+    const std::filesystem::path& directory, const PipelineDebugOutputs& debug) {
+  std::filesystem::create_directories(directory);
+  const std::vector<std::pair<const char*, const Tensor*>> tensors = {
+      {"stage1_heatmap", &debug.heatmap},
+      {"stage1_reg", &debug.reg},
+      {"stage1_widthHeight", &debug.width_height},
+      {"stage1_depth", &debug.depth},
+      {"stage1_rotation", &debug.rotation},
+      {"stage1_dimension", &debug.dimension},
+      {"stage1_amodal_offset", &debug.amodal_offset},
+      {"stage2_depth2", &debug.depth2},
+      {"stage2_rotation2", &debug.rotation2},
+      {"stage2_velocity", &debug.velocity},
+      {"stage2_nuscenes_att", &debug.nuscenes_att},
+  };
+  for (const auto& entry : tensors) {
+    WriteDebugTensor(directory, entry.first, *entry.second);
+  }
+
+  std::ofstream output(directory / "debug_manifest.json");
+  if (!output) {
+    throw std::runtime_error("无法写入诊断 manifest: " + directory.string());
+  }
+  output << std::setprecision(9);
+  output << "{\n  \"schema_version\": 1,\n  \"tensor_layout\": \"float32 [1,C,H,W]\",\n"
+         << "  \"tensors\": {\n";
+  for (std::size_t index = 0; index < tensors.size(); ++index) {
+    const auto& entry = tensors[index];
+    const Tensor& tensor = *entry.second;
+    output << "    \"" << entry.first << "\": {\"file\": \"" << entry.first
+           << ".f32.bin\", \"shape\": [1," << tensor.channels << ',' << tensor.height << ','
+           << tensor.width << "]}";
+    if (index + 1 != tensors.size()) output << ',';
+    output << '\n';
+  }
+  output << "  },\n  \"frustum_proposals\": ";
+  WriteProposalsJson(output, debug.frustum_proposals);
+  output << ",\n  \"decode_proposals\": ";
+  WriteProposalsJson(output, debug.decode_proposals);
+  output << "\n}\n";
 }
 
 template <std::size_t N>

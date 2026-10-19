@@ -35,13 +35,15 @@ struct Options {
   std::filesystem::path output_root;    // 输出根目录
   int max_samples = 0;                  // 限制处理的 fixture 数量（0 表示全部）
   bool skip_complete = false;           // 跳过已完成的 fixture
+  bool debug = false;                   // 导出原始 heads，仅用于指定 fixture 排查
+  std::set<std::string> fixtures;       // 仅运行指定 fixture，可重复传入 --fixture
 };
 
 // 打印命令行用法说明
 void PrintUsage(const char* program) {
   std::cerr << "用法: " << program
             << " <stage1.engine> <stage2.engine> <fixtures根目录> <输出根目录>"
-            << " [--max-samples N] [--skip-complete]\n";
+            << " [--max-samples N] [--fixture 名称] [--debug] [--skip-complete]\n";
 }
 
 // 解析命令行参数
@@ -59,6 +61,13 @@ Options ParseOptions(int argc, char** argv) {
     const std::string argument = argv[index];
     if (argument == "--skip-complete") {
       options.skip_complete = true;
+    } else if (argument == "--debug") {
+      options.debug = true;
+    } else if (argument == "--fixture") {
+      if (++index >= argc) {
+        throw std::invalid_argument("--fixture 缺少 fixture 名称");
+      }
+      options.fixtures.insert(argv[index]);
     } else if (argument == "--max-samples") {
       if (++index >= argc) {
         throw std::invalid_argument("--max-samples 缺少数值");
@@ -76,7 +85,10 @@ Options ParseOptions(int argc, char** argv) {
 
 // 收集所有 fixture 目录并解析元信息
 // 每个 fixture 目录必须包含 manifest.json 文件
-std::vector<Fixture> CollectFixtures(const std::filesystem::path& root, int max_samples) {
+std::vector<Fixture> CollectFixtures(
+    const std::filesystem::path& root,
+    int max_samples,
+    const std::set<std::string>& requested_fixtures) {
   if (!std::filesystem::is_directory(root)) {
     throw std::runtime_error("fixture 根目录不存在: " + root.string());
   }
@@ -84,6 +96,10 @@ std::vector<Fixture> CollectFixtures(const std::filesystem::path& root, int max_
   std::vector<Fixture> fixtures;
   for (const auto& entry : std::filesystem::directory_iterator(root)) {
     if (!entry.is_directory()) continue;
+    if (!requested_fixtures.empty() &&
+        requested_fixtures.find(entry.path().filename().string()) == requested_fixtures.end()) {
+      continue;
+    }
     const std::filesystem::path manifest_path = entry.path() / "manifest.json";
     if (!std::filesystem::is_regular_file(manifest_path)) continue;
     const std::string manifest = tool_io::ReadText(manifest_path);
@@ -96,6 +112,15 @@ std::vector<Fixture> CollectFixtures(const std::filesystem::path& root, int max_
   });
   if (fixtures.empty()) {
     throw std::runtime_error("未在根目录发现包含 manifest.json 的 fixture: " + root.string());
+  }
+  if (!requested_fixtures.empty()) {
+    std::set<std::string> found;
+    for (const Fixture& fixture : fixtures) found.insert(fixture.directory.filename().string());
+    for (const std::string& requested : requested_fixtures) {
+      if (found.find(requested) == found.end()) {
+        throw std::runtime_error("未找到指定 fixture: " + requested);
+      }
+    }
   }
   if (max_samples == 0) return fixtures;
 
@@ -114,14 +139,21 @@ std::vector<Fixture> CollectFixtures(const std::filesystem::path& root, int max_
 }
 
 // 检查输出目录是否已完成（包含 pc_hm.f32.bin、detections.csv 和 detections.json）
-bool IsComplete(const std::filesystem::path& output_directory) {
-  return std::filesystem::is_regular_file(output_directory / "pc_hm.f32.bin") &&
+bool IsComplete(const std::filesystem::path& output_directory, bool require_debug) {
+  const bool standard_complete =
+      std::filesystem::is_regular_file(output_directory / "pc_hm.f32.bin") &&
       std::filesystem::is_regular_file(output_directory / "detections.csv") &&
       std::filesystem::is_regular_file(output_directory / "detections.json");
+  if (!standard_complete || !require_debug) return standard_complete;
+  return std::filesystem::is_regular_file(output_directory / "debug" / "debug_manifest.json");
 }
 
 // 运行单个 fixture：加载 features、pc_dep、calib，执行推理并保存输出
-void RunFixture(const Fixture& fixture, const std::filesystem::path& output_directory, NativePipeline& pipeline) {
+void RunFixture(
+    const Fixture& fixture,
+    const std::filesystem::path& output_directory,
+    NativePipeline& pipeline,
+    bool debug) {
   const Tensor features = tool_io::TensorFromNpy(
       tool_io::LoadNpyFloat32(fixture.directory / "features.npy"), 64, 112, 200, "features");
   const Tensor pc_dep = tool_io::TensorFromNpy(
@@ -131,12 +163,16 @@ void RunFixture(const Fixture& fixture, const std::filesystem::path& output_dire
   PipelineConfig config;
   config.original_width = fixture.original_width;
   config.original_height = fixture.original_height;
-  const auto result = pipeline.Run(features, pc_dep, calibration, config);
+  centerfusion::trt_runtime::PipelineDebugOutputs debug_outputs;
+  const auto result = pipeline.Run(features, pc_dep, calibration, config, debug ? &debug_outputs : nullptr);
 
   std::filesystem::create_directories(output_directory);
   tool_io::WriteRaw(output_directory / "pc_hm.f32.bin", result.pc_hm.values);
   tool_io::WriteDetectionsCsv(output_directory / "detections.csv", result.detections);
   tool_io::WriteDetectionsJson(output_directory / "detections.json", result.detections);
+  if (debug) {
+    tool_io::WritePipelineDebugOutputs(output_directory / "debug", debug_outputs);
+  }
 }
 
 // JSON 字符串转义，避免换行和引号破坏 JSON 格式
@@ -189,7 +225,8 @@ void WriteSummary(
 int main(int argc, char** argv) {
   try {
     const Options options = ParseOptions(argc, argv);
-    const std::vector<Fixture> fixtures = CollectFixtures(options.fixtures_root, options.max_samples);
+    const std::vector<Fixture> fixtures =
+        CollectFixtures(options.fixtures_root, options.max_samples, options.fixtures);
     std::filesystem::create_directories(options.output_root);
     NativePipeline pipeline(options.stage1_engine.string(), options.stage2_engine.string());
 
@@ -200,14 +237,14 @@ int main(int argc, char** argv) {
     for (std::size_t index = 0; index < fixtures.size(); ++index) {
       const Fixture& fixture = fixtures[index];
       const std::filesystem::path output_directory = options.output_root / fixture.directory.filename();
-      if (options.skip_complete && IsComplete(output_directory)) {
+      if (options.skip_complete && IsComplete(output_directory, options.debug)) {
         ++skipped;
         std::cout << '[' << (index + 1) << '/' << fixtures.size() << "] 跳过 "
                   << fixture.directory.filename().string() << '\n';
         continue;
       }
       try {
-        RunFixture(fixture, output_directory, pipeline);
+        RunFixture(fixture, output_directory, pipeline, options.debug);
         ++completed;
         std::cout << '[' << (index + 1) << '/' << fixtures.size() << "] 完成 "
                   << fixture.directory.filename().string() << '\n';

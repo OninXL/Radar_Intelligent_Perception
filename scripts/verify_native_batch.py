@@ -1,8 +1,9 @@
 """批量验证 CenterFusion 原生后半段输出与 PyTorch fixture 参考的一致性。
 
-输入是服务器端批量 fixture 与 Orin C++ batch runner 的输出目录。每个 fixture 对比：
-1. C++ Frustum 的 pc_hm.f32.bin 与 pc_hm_reference.npy；
-2. C++ detections.json 的全部 Detection 字段与 decoded_outputs.npz。
+输入是服务器端批量 fixture 与 Orin C++ batch runner 的输出目录。每个 fixture 输出三类结论：
+1. 全部 Top-K 的严格回归结果，用于发现低分候选重排和浮点漂移；
+2. score >= CONF_THRESH 的最终检测结果，用于判断实际业务输出是否变化；
+3. C++ Frustum 的 pc_hm.f32.bin 与 pc_hm_reference.npy 的独立结果。
 
 示例：
     python scripts/verify_native_batch.py \
@@ -40,6 +41,9 @@ DETECTION_FIELDS = {
 }
 PIXEL_FIELDS = {"centers", "bboxes"}
 ANGLE_FIELDS = {"alpha", "yaws"}
+VEHICLE_CLASSES = {1, 2, 3, 4, 5}
+CYCLE_CLASSES = {7, 8}
+PEDESTRIAN_CLASSES = {6}
 
 
 def parse_args():
@@ -103,14 +107,27 @@ def load_actual_detections(path, expected_count):
     return actual
 
 
-def field_report(name, expected, actual, atol, rtol, pixel_atol):
-    """生成一个解码字段的误差报告。"""
+def field_report(name, expected, actual, atol, rtol, pixel_atol, rank_indices=None):
+    """生成一个解码字段的误差报告，可只检查指定的 top-K rank。"""
     if expected.shape != actual.shape:
         return {
             "expected_shape": list(expected.shape),
             "actual_shape": list(actual.shape),
             "passed": False,
             "reason": "shape_mismatch",
+        }
+    if rank_indices is not None:
+        expected = expected[:, rank_indices, ...]
+        actual = actual[:, rank_indices, ...]
+    if expected.shape[1] == 0:
+        return {
+            "shape": list(actual.shape),
+            "checked_rank_count": 0,
+            "max_abs_error": 0.0,
+            "mean_abs_error": 0.0,
+            "worst_rank": None,
+            "atol": 0.0 if name == "classIds" else (pixel_atol if name in PIXEL_FIELDS else atol),
+            "passed": True,
         }
     if name == "classIds":
         error = np.abs(expected - actual)
@@ -121,11 +138,15 @@ def field_report(name, expected, actual, atol, rtol, pixel_atol):
         tolerance = pixel_atol if name in PIXEL_FIELDS else atol
         passed = bool(np.all(error <= tolerance + rtol * np.abs(expected)))
     per_rank = error.reshape(error.shape[0], error.shape[1], -1).max(axis=2)
+    worst_rank = int(np.argmax(per_rank[0]))
+    if rank_indices is not None:
+        worst_rank = int(rank_indices[worst_rank])
     return {
         "shape": list(actual.shape),
+        "checked_rank_count": int(expected.shape[1]),
         "max_abs_error": float(error.max()),
         "mean_abs_error": float(error.mean()),
-        "worst_rank": int(np.argmax(per_rank[0])),
+        "worst_rank": worst_rank,
         "atol": tolerance,
         "passed": passed,
     }
@@ -158,6 +179,35 @@ def pc_hm_report(reference_path, native_path, atol):
 def load_threshold(fixture_dir):
     """从每个 fixture 配置读取最终置信度阈值。"""
     return float(yaml.safe_load((fixture_dir / "config.yaml").read_text())["CONF_THRESH"])
+
+
+def attribute_ids(class_ids, logits):
+    """按 nuScenes 类别选择属性 logits 子区间，得到最终属性类别。"""
+    attributes = np.full(class_ids.shape, -1, dtype=np.int64)
+    for index in np.ndindex(class_ids.shape):
+        class_id = int(class_ids[index])
+        values = logits[index]
+        if class_id in CYCLE_CLASSES:
+            attributes[index] = int(np.argmax(values[:2]) + 1)
+        elif class_id in PEDESTRIAN_CLASSES:
+            attributes[index] = int(np.argmax(values[2:5]) + 3)
+        elif class_id in VEHICLE_CLASSES:
+            attributes[index] = int(np.argmax(values[5:8]) + 6)
+    return attributes
+
+
+def active_attribute_report(expected, actual, rank_indices):
+    """只比较最终保留检测的属性类别，而不是未归一化 logits 数值。"""
+    expected_ids = attribute_ids(expected["classIds"], expected["nuscenes_att"])
+    actual_ids = attribute_ids(actual["classIds"], actual["nuscenes_att"])
+    expected_ids = expected_ids[:, rank_indices]
+    actual_ids = actual_ids[:, rank_indices]
+    changed = np.flatnonzero(expected_ids.reshape(-1) != actual_ids.reshape(-1))
+    return {
+        "checked_rank_count": int(len(rank_indices)),
+        "same_ids": bool(np.array_equal(expected_ids, actual_ids)),
+        "changed_ranks": [int(rank_indices[index]) for index in changed[:20]],
+    }
 
 
 def update_aggregate(aggregate, sensor, field_name, report, fixture_name):
@@ -207,8 +257,12 @@ def main():
     entries = select_entries(batch_manifest, args.max_samples)
 
     aggregate = defaultdict(new_aggregate_entry)
+    active_aggregate = defaultdict(new_aggregate_entry)
     fixture_reports = []
-    failed_fixtures = []
+    strict_failed_fixtures = []
+    final_detection_failed_fixtures = []
+    frustum_failed_fixtures = []
+    pipeline_failed_fixtures = []
     for index, entry in enumerate(entries, start=1):
         fixture_name = entry["fixture"]
         fixture_dir = fixtures_root / fixture_name
@@ -224,14 +278,14 @@ def main():
                 expected = {name: archive[name].copy() for name in DETECTION_FIELDS}
             actual = load_actual_detections(native_dir / "detections.json", expected["scores"].shape[1])
             report["decoded_fields"] = {}
-            decoded_passed = True
+            strict_decoded_passed = True
             for field_name in DETECTION_FIELDS:
                 field = field_report(
                     field_name, expected[field_name], actual[field_name], args.atol, args.rtol, args.pixel_atol
                 )
                 report["decoded_fields"][field_name] = field
                 update_aggregate(aggregate, entry["sensor"], field_name, field, fixture_name)
-                decoded_passed = decoded_passed and field["passed"]
+                strict_decoded_passed = strict_decoded_passed and field["passed"]
 
             report["pc_hm"] = pc_hm_report(
                 fixture_dir / "pc_hm_reference.npy", native_dir / "pc_hm.f32.bin", args.pc_atol
@@ -246,32 +300,80 @@ def main():
                 "actual_count": int(np.count_nonzero(actual_keep)),
                 "same_membership": bool(np.array_equal(expected_keep, actual_keep)),
             }
-            report["passed"] = decoded_passed and report["pc_hm"]["passed"] and report["threshold_filter"]["same_membership"]
+            # 阈值内按 rank 对齐；一旦阈值成员不同，使用并集保留具体差异供排查。
+            active_ranks = np.flatnonzero((expected_keep | actual_keep)[0])
+            report["active_decoded_fields"] = {}
+            active_decoded_passed = True
+            for field_name in DETECTION_FIELDS:
+                field = field_report(
+                    field_name,
+                    expected[field_name],
+                    actual[field_name],
+                    args.atol,
+                    args.rtol,
+                    args.pixel_atol,
+                    active_ranks,
+                )
+                report["active_decoded_fields"][field_name] = field
+                update_aggregate(active_aggregate, entry["sensor"], field_name, field, fixture_name)
+                active_decoded_passed = active_decoded_passed and field["passed"]
+            report["active_attributes"] = active_attribute_report(expected, actual, active_ranks)
+            report["strict_topk_passed"] = strict_decoded_passed
+            report["final_detection_passed"] = (
+                report["threshold_filter"]["same_membership"]
+                and active_decoded_passed
+                and report["active_attributes"]["same_ids"]
+            )
+            report["frustum_passed"] = report["pc_hm"]["passed"]
+            # 保持旧 passed 语义：只有全 Top-K、Frustum、阈值成员都严格一致才通过。
+            report["passed"] = (
+                report["strict_topk_passed"]
+                and report["frustum_passed"]
+                and report["threshold_filter"]["same_membership"]
+            )
         except (FileNotFoundError, KeyError, ValueError, json.JSONDecodeError) as error:
             report["error"] = str(error)
         fixture_reports.append(report)
+        if not report.get("strict_topk_passed", False):
+            strict_failed_fixtures.append(fixture_name)
+        if not report.get("final_detection_passed", False):
+            final_detection_failed_fixtures.append(fixture_name)
+        if not report.get("frustum_passed", False):
+            frustum_failed_fixtures.append(fixture_name)
         if not report["passed"]:
-            failed_fixtures.append(fixture_name)
-        status = "PASS" if report["passed"] else "FAIL"
-        print(f"[{index}/{len(entries)}] {status} {fixture_name}")
+            pipeline_failed_fixtures.append(fixture_name)
+        status = "PASS" if report["passed"] else "DEBUG_FAIL"
+        final_status = "PASS" if report.get("final_detection_passed", False) else "FAIL"
+        print(f"[{index}/{len(entries)}] {status} final={final_status} {fixture_name}")
 
     # defaultdict 无法直接 JSON 序列化，显式转为普通字典。
     aggregate_json = {}
     for field_name, entry in aggregate.items():
         aggregate_json[field_name] = {**entry, "by_sensor": dict(entry["by_sensor"])}
+    active_aggregate_json = {}
+    for field_name, entry in active_aggregate.items():
+        active_aggregate_json[field_name] = {**entry, "by_sensor": dict(entry["by_sensor"])}
     summary = {
         "fixtures_root": str(fixtures_root),
         "native_root": str(native_root),
         "selected_fixture_count": len(entries),
-        "passed_fixture_count": len(entries) - len(failed_fixtures),
-        "failed_fixture_count": len(failed_fixtures),
-        "failed_fixtures": failed_fixtures,
+        "passed_fixture_count": len(entries) - len(pipeline_failed_fixtures),
+        "failed_fixture_count": len(pipeline_failed_fixtures),
+        "failed_fixtures": pipeline_failed_fixtures,
+        "strict_topk_failed_fixture_count": len(strict_failed_fixtures),
+        "strict_topk_failed_fixtures": strict_failed_fixtures,
+        "final_detection_passed_fixture_count": len(entries) - len(final_detection_failed_fixtures),
+        "final_detection_failed_fixture_count": len(final_detection_failed_fixtures),
+        "final_detection_failed_fixtures": final_detection_failed_fixtures,
+        "frustum_failed_fixture_count": len(frustum_failed_fixtures),
+        "frustum_failed_fixtures": frustum_failed_fixtures,
         "atol": args.atol,
         "rtol": args.rtol,
         "pixel_atol": args.pixel_atol,
         "pc_atol": args.pc_atol,
         "fields": aggregate_json,
-        "passed": not failed_fixtures,
+        "active_fields": active_aggregate_json,
+        "passed": not pipeline_failed_fixtures,
         "fixtures": fixture_reports,
     }
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -279,7 +381,8 @@ def main():
     report_path.write_text(json.dumps(summary, indent=2))
     print(
         f"批量验证结束: 通过={summary['passed_fixture_count']} "
-        f"失败={summary['failed_fixture_count']} 报告={report_path}"
+        f"严格失败={summary['failed_fixture_count']} "
+        f"最终检测失败={summary['final_detection_failed_fixture_count']} 报告={report_path}"
     )
     if args.fail_on_mismatch and not summary["passed"]:
         raise SystemExit(1)

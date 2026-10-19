@@ -39,6 +39,37 @@ Frustum/top-K 使用的位置会超出该严格门限，因此不能仅以整张
 fixture 验证。完整模型 TensorRT 化尚未完成，因为 DLA-34 Backbone 使用
 `torchvision::deform_conv2d`，需要 TensorRT DeformConv plugin 或替换可部署骨干。
 
+## 批量回归与分段定位
+
+`mini_val_model_last` 的 486 路相机 batch 输出已使用增强验证器重新分析。验证结果必须
+区分严格调试回归、最终检测输出和 Frustum 语义，不能只使用一个通过/失败计数：
+
+| 验证层级 | 结果 | 含义 |
+| --- | ---: | --- |
+| 全 Top-K 严格回归 | 356 / 486 | 所有 100 个候选、所有字段及 `pc_hm` 均在当前容差内 |
+| 最终阈值内检测 | 471 / 486 | `score >= 0.3` 的数量、类别、字段和属性类别均通过 |
+| Frustum `pc_hm` | 458 / 486 | 28 个 fixture 仍需定位 C++ Frustum 或 Stage1 数值触发的离散选择 |
+
+15 个最终检测失败中，`mini_val_CAM_FRONT_121` 的阈值内深度最大差约 `2.34 m`，应作为
+首个分段定位样本。其余严格失败多数由低分 Top-K 候选重排或小幅连续值漂移造成，不能据此
+宣称存在漏检、类别错误或 mAP/NDS 回归。
+
+为定位差异，Native C++ 运行器支持 `--fixture <名称> --debug`。该模式只运行一个 fixture，
+导出 Stage1/Stage2 原始 heads 及两组 proposal；服务器端
+`scripts/diagnose_native_fixture.py` 会执行以下隔离链路：
+
+```text
+Native Stage1 -> Python Frustum  ┐
+                                 ├-> 比较 C++ Frustum 与参考 pc_hm
+Native Stage1 -> C++ Frustum    ┘
+
+Native Stage1 + Native Stage2 -> Python decode
+Native Stage1 + Native Stage2 -> C++ decode
+```
+
+这个对照可将问题分别归因到 Stage1 TensorRT、C++ Frustum、Stage2 对输入的响应或 C++ decode，
+避免直接放宽容差掩盖语义差异。
+
 ## 目录与交接文件
 
 服务器端生成物应交给 Orin：

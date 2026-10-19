@@ -112,6 +112,8 @@ python scripts/verify_native_pipeline.py \
 上下文。它读取每个 fixture 的 `features.npy`、`pc_dep.npy`、`calib.npy` 与 `manifest.json`，
 按 fixture 名写入结果目录。`--max-samples` 以 `sample_token` 为单位限制数量，选中的每个
 时间戳会包含该批量导出中的全部相机；`--skip-complete` 可在中断后跳过已有完整输出。
+`--fixture <名称>` 可只运行一个指定 fixture（可重复传入）；`--debug` 会额外导出原始
+heads，仅应在单样本排查时使用。
 
 ```bash
 # 先运行两个时间戳的六相机冒烟验证。
@@ -155,4 +157,40 @@ python scripts/verify_native_batch.py \
 ```
 
 该验证会比较全部 decode 字段和 `pc_hm`，并在 `batch_verification.json` 中报告总体及按相机
-分组的最大误差、最差 fixture 与失败列表。
+分组的最大误差、最差 fixture 与失败列表。报告将结果分为三层：
+
+- `strict_topk_passed`：全部 100 个 Top-K 候选的严格数值回归，包含低分候选；
+- `final_detection_passed`：仅比较 `score >= CONF_THRESH` 的最终检测字段和属性类别；
+- `frustum_passed`：独立比较 C++ `pc_hm` 与 Python 参考。
+
+不要将 `strict_topk_passed=false` 直接解释为最终检测失败。低分候选发生排序或类别重排时，
+最终阈值内结果可能仍保持一致。
+
+## 单 Fixture 分段诊断
+
+当批量报告出现 `frustum_passed=false` 或 `final_detection_passed=false` 时，先在 Orin
+只重跑该 fixture 并导出诊断 heads。例如排查 `mini_val_CAM_FRONT_121`：
+
+```bash
+build/centerfusion_trt_runtime/centerfusion_native_batch_pipeline \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1.fp32.engine \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/stage2.fp32.engine \
+  output/server/batch_fixtures/mini_val_model_last \
+  output/orin/native_diagnostics/mini_val_model_last \
+  --fixture mini_val_CAM_FRONT_121 \
+  --debug
+```
+
+该输出的 `debug/` 目录包含 Stage1/Stage2 的 FP32 原始 heads、Frustum 的无 NMS
+proposal，以及最终 decode 的 NMS proposal。将该 fixture 输出带回服务器后运行：
+
+```bash
+python scripts/diagnose_native_fixture.py \
+  --fixture-dir output/server/batch_fixtures/mini_val_model_last/mini_val_CAM_FRONT_121 \
+  --native-dir output/orin/native_diagnostics/mini_val_model_last/mini_val_CAM_FRONT_121 \
+  --output-dir output/server/native_diagnostics/mini_val_model_last/mini_val_CAM_FRONT_121
+```
+
+诊断报告会固定执行四组隔离对照：Native Stage1 与 PyTorch Stage1、同一 Native
+Stage1 输入下 Python/C++ Frustum、Native Stage2 与 PyTorch Stage2、同一 Native
+heads 输入下 Python/C++ decode。`findings` 字段据此指出差异首先出现的阶段。

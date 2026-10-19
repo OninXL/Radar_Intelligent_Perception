@@ -226,7 +226,8 @@ PipelineResult NativePipeline::Run(
     const Tensor& features,
     const Tensor& pc_dep,
     const Calibration& calibration,
-    const PipelineConfig& config) {
+    const PipelineConfig& config,
+    PipelineDebugOutputs* debug_outputs) {
   // Stage 1 推理：检测头输出（热图、2D框、深度、朝向等）
   // 输出回传 CPU，供 Frustum 逻辑严格复现 Python 语义。
   const auto stage1_output = impl_->stage1.Run({{"features", &features}});
@@ -234,6 +235,18 @@ PipelineResult NativePipeline::Run(
       stage1_output.at("heatmap"), stage1_output.at("reg"), stage1_output.at("widthHeight"),
       stage1_output.at("depth"), stage1_output.at("rotation"), stage1_output.at("dimension"),
       stage1_output.at("amodal_offset")};
+  if (debug_outputs != nullptr) {
+    debug_outputs->heatmap = stage1.heatmap;
+    debug_outputs->reg = stage1.reg;
+    debug_outputs->width_height = stage1.width_height;
+    debug_outputs->depth = stage1.depth;
+    debug_outputs->rotation = stage1.rotation;
+    debug_outputs->dimension = stage1.dimension;
+    debug_outputs->amodal_offset = stage1.amodal_offset;
+    // Frustum 与最终 decode 的候选选择规则不同，均单独导出便于比对。
+    debug_outputs->frustum_proposals = DecodeProposals(stage1.heatmap, config.decode.top_k, false);
+    debug_outputs->decode_proposals = DecodeProposals(stage1.heatmap, config.decode.top_k, true);
+  }
   // CPU 执行 Frustum 关联：将雷达点云关联到图像检测候选框
   Tensor pc_hm = BuildFrustumHeatmap(stage1, pc_dep, calibration, config.decode);
 
@@ -243,6 +256,12 @@ PipelineResult NativePipeline::Run(
   const Stage2Outputs stage2 = {
       stage2_output.at("depth2"), stage2_output.at("rotation2"),
       stage2_output.at("velocity"), stage2_output.at("nuscenes_att")};
+  if (debug_outputs != nullptr) {
+    debug_outputs->depth2 = stage2.depth2;
+    debug_outputs->rotation2 = stage2.rotation2;
+    debug_outputs->velocity = stage2.velocity;
+    debug_outputs->nuscenes_att = stage2.nuscenes_att;
+  }
   // 解码和后处理：生成最终 3D 检测结果
   PipelineResult result;
   result.pc_hm = std::move(pc_hm);
