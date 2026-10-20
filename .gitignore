@@ -1,0 +1,40 @@
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local environments and editor settings
+.venv/
+.venv-rip/
+venv/
+env/
+.vscode/
+.idea/
+
+# CMake and native build artifacts
+build/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+CTestTestfile.cmake
+Testing/
+
+# Experiment outputs, datasets, checkpoints, and TensorRT artifacts
+output/
+third_party/CenterFusionDetect3D/data/
+*.ckpt
+*.engine
+*.onnx
+*.plan
+*.pt
+*.pth
+wandb/
+
+# Temporary files and logs
+*.log
+*.swp
+*~

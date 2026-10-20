@@ -1,0 +1,19 @@
+Radar Intelligent Perception
+Copyright 2026 OninXL
+
+This repository includes third-party software in the third_party directory.
+Those components remain under their original licenses and copyright notices.
+
+CenterFusionDetect3D
+Copyright (c) 2020 Ramin Nabati
+License: MIT
+Location: third_party/CenterFusionDetect3D/
+
+nuScenes devkit
+Copyright 2021 Motional
+License: Apache License, Version 2.0
+Location: third_party/CenterFusionDetect3D/src/nuscenes-devkit/
+
+The CenterFusionDetect3D NOTICE file contains additional attributions for its
+own dependencies. The nuScenes dataset, model weights, and TensorRT engines
+are not redistributed under this repository's Apache License 2.0 terms.
