@@ -7,7 +7,25 @@
 features -> Stage 1 TensorRT -> C++ Frustum -> pc_hm -> Stage 2 TensorRT -> C++ decode -> Detection[]
 ```
 
-当前边界从预计算的 Backbone `features` 开始，尚不包含图像预处理和 Backbone 推理。
+已完成的验证边界从预计算的 Backbone `features` 开始，不包含图像预处理和 Backbone 推理。
+因此本模块的批量数值与指标结论只覆盖 CenterFusion 后半段。
+
+## 已完成批量验证
+
+`mini_val_model_last` 的完整批量运行已完成：486 个相机 fixture（81 个 sample，每个 sample
+六路相机）均已有输出。`batch_run_summary.json` 记录本次运行执行了 474 个 fixture、跳过了
+12 个已完成 fixture、失败数为 0。
+
+严格逐候选回归中有 356 / 486 fixture 在全部 Top-100 字段和 `pc_hm` 容差内通过；其余 130
+个严格失败主要包含低分候选重排和局部数值漂移。单样本 `mini_val_CAM_FRONT_121` 分段诊断已
+确认：相同 Native Stage 1 heads 下，C++ Frustum 与 Python Frustum 完全一致；相同 Native
+heads 下，C++ decode 与 Python decode 完全一致。差异首先来自 Stage 1 TensorRT 数值变化触发
+Frustum 的离散候选选择，而不是 C++ Frustum 或 C++ decode 的逻辑错误。
+
+完整 81 个 sample 的官方 nuScenes 检测评估得到 `mAP=0.28972010`、`NDS=0.35548955`；对应
+PyTorch 参考为 `mAP=0.28972485`、`NDS=0.35549418`，差值分别为 `-4.74e-06` 和 `-4.63e-06`。
+因此局部数值差异没有造成可观测的整体指标退化。评估结果位于
+`output/server/nuscenes_evaluation/mini_val_model_last/`。
 
 ## 模块内容
 
@@ -46,7 +64,7 @@ ctest --test-dir build/centerfusion_trt_runtime --output-on-failure
 
 此工程通过 `add_subdirectory` 构建并链接 CPU 后处理库；CTest 会运行其 smoke test。
 
-## 运行固定 Fixture
+## 已执行的固定 Fixture 验证
 
 ```bash
 build/centerfusion_trt_runtime/centerfusion_native_pipeline \
@@ -70,7 +88,7 @@ build/centerfusion_trt_runtime/centerfusion_native_pipeline \
 `yaw`、相机坐标系 3D 中心和旋转后的相机坐标系速度。`class_id` 从 1 开始；该 CSV
 未写出尺寸、amodal offset、属性 logits 和 3D 八角点，它们仍存在于内存中的 `Detection`。
 
-## 最终结果验证
+## 已完成的最终结果验证
 
 以下命令会将 CSV 与 fixture 内完整 PyTorch 模型保存的 `decoded_outputs.npz` 按 top-K
 排名逐行比较，并生成原图 2D 对照图：
@@ -106,7 +124,7 @@ python scripts/verify_native_pipeline.py \
 输出 D2H 和 `pc_hm` H2D 传输，以保持 CPU Frustum 的实现简单并验证数值语义；这属于
 实现方式，不改变 `NativePipeline` 的外部输入输出契约。
 
-## 批量 Fixture 运行
+## 已完成的批量 Fixture 运行
 
 `centerfusion_native_batch_pipeline` 为 batch fixture 复用同一对 TensorRT engine 和执行
 上下文。它读取每个 fixture 的 `features.npy`、`pc_dep.npy`、`calib.npy` 与 `manifest.json`，
@@ -116,7 +134,7 @@ python scripts/verify_native_pipeline.py \
 heads，仅应在单样本排查时使用。
 
 ```bash
-# 先运行两个时间戳的六相机冒烟验证。
+# 本次执行两个时间戳的六相机冒烟验证。
 build/centerfusion_trt_runtime/centerfusion_native_batch_pipeline \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1.fp32.engine \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage2.fp32.engine \
@@ -124,7 +142,7 @@ build/centerfusion_trt_runtime/centerfusion_native_batch_pipeline \
   output/orin/native_batch/mini_val_model_last \
   --max-samples 2
 
-# 冒烟验证通过后，继续完整 mini_val；已完成的 fixture 不会重复运行。
+# 随后完成完整 mini_val；已完成的 fixture 被跳过而不会重复运行。
 build/centerfusion_trt_runtime/centerfusion_native_batch_pipeline \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1.fp32.engine \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage2.fp32.engine \
@@ -145,7 +163,7 @@ build/centerfusion_trt_runtime/centerfusion_native_batch_pipeline \
 是后续逐字段批量回归及转换为官方 nuScenes `results.json` 的唯一检测结果输入；不要从 CSV
 反推未导出的字段。
 
-服务器端使用以下命令汇总逐 fixture 误差：
+服务器端已使用以下命令汇总逐 fixture 误差：
 
 ```bash
 python scripts/verify_native_batch.py \
@@ -166,10 +184,9 @@ python scripts/verify_native_batch.py \
 不要将 `strict_topk_passed=false` 直接解释为最终检测失败。低分候选发生排序或类别重排时，
 最终阈值内结果可能仍保持一致。
 
-## 单 Fixture 分段诊断
+## 已完成的单 Fixture 分段诊断
 
-当批量报告出现 `frustum_passed=false` 或 `final_detection_passed=false` 时，先在 Orin
-只重跑该 fixture 并导出诊断 heads。例如排查 `mini_val_CAM_FRONT_121`：
+批量报告中的 `mini_val_CAM_FRONT_121` 已在 Orin 单独重跑并导出诊断 heads：
 
 ```bash
 build/centerfusion_trt_runtime/centerfusion_native_batch_pipeline \
@@ -191,6 +208,7 @@ python scripts/diagnose_native_fixture.py \
   --output-dir output/server/native_diagnostics/mini_val_model_last/mini_val_CAM_FRONT_121
 ```
 
-诊断报告会固定执行四组隔离对照：Native Stage1 与 PyTorch Stage1、同一 Native
-Stage1 输入下 Python/C++ Frustum、Native Stage2 与 PyTorch Stage2、同一 Native
-heads 输入下 Python/C++ decode。`findings` 字段据此指出差异首先出现的阶段。
+诊断报告已执行四组隔离对照：Native Stage1 与 PyTorch Stage1、同一 Native Stage1 输入下
+Python/C++ Frustum、Native Stage2 与 PyTorch Stage2、同一 Native heads 输入下 Python/C++ decode。
+`findings` 已记录差异首先出现在 Stage 1 TensorRT 数值，并说明 Stage2 的差异受到上游
+`pc_hm` 变化影响。

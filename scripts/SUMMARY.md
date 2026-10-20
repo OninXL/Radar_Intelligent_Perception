@@ -1,8 +1,8 @@
 # CenterFusion 分阶段部署验证
 
-本目录脚本将 CenterFusion 推理拆分为可独立验证的部署单元。当前以一个固定
-nuScenes 样本作为参考 fixture，先在服务器导出和验证，再在 Orin 构建 TensorRT
-engine 并验证数值和模块接口。
+本目录脚本已完成 CenterFusion 后半段部署链路的分段、批量与指标验证。验证使用服务器端
+导出的 PyTorch Backbone `features`，在 Orin 执行 Stage 1 TensorRT、C++ Frustum、Stage 2
+TensorRT 和 C++ decode/postprocess，并在服务器端完成数值归因和官方 nuScenes 评估。
 
 部署边界：
 
@@ -15,7 +15,7 @@ image -> Backbone -> features -> Stage 1 -> Frustum Association -> pc_hm -> Stag
 Frustum Association 与 decode/postprocess 是部署侧应用逻辑，不是 TensorRT
 network。
 
-## 当前状态
+## 已完成验证结论
 
 参考 fixture 为 `mini_val / CAM_FRONT / image_id=187`。
 
@@ -33,11 +33,11 @@ network。
 Stage 1、Stage 2 的逐元素 TensorRT 报告使用 `atol=rtol=1e-3`。部分未被
 Frustum/top-K 使用的位置会超出该严格门限，因此不能仅以整张 feature map
 的 `allclose` 判定最终检测是否变化。Stage 1 经过 Frustum 后 `pc_hm` 完全
-一致，说明当前 fixture 的候选框选择和雷达关联未受这些误差影响。
+一致，说明固定 fixture 的候选框选择和雷达关联未受这些误差影响。
 
-当前原生 C++ 链路的边界是 `features`：Frustum 与 decode/postprocess 已完成并完成
-fixture 验证。完整模型 TensorRT 化尚未完成，因为 DLA-34 Backbone 使用
-`torchvision::deform_conv2d`，需要 TensorRT DeformConv plugin 或替换可部署骨干。
+本轮已完成链路的边界是 `features`：Frustum 与 decode/postprocess 已完成原生实现和批量
+验证。DLA-34 Backbone（含 `torchvision::deform_conv2d`）不属于本轮 TensorRT 化和指标结论
+范围；完整模型部署需要另行提供 TensorRT DeformConv plugin 或替换可部署骨干。
 
 ## 批量回归与分段定位
 
@@ -48,15 +48,16 @@ fixture 验证。完整模型 TensorRT 化尚未完成，因为 DLA-34 Backbone 
 | --- | ---: | --- |
 | 全 Top-K 严格回归 | 356 / 486 | 所有 100 个候选、所有字段及 `pc_hm` 均在当前容差内 |
 | 最终阈值内检测 | 471 / 486 | `score >= 0.3` 的数量、类别、字段和属性类别均通过 |
-| Frustum `pc_hm` | 458 / 486 | 28 个 fixture 仍需定位 C++ Frustum 或 Stage1 数值触发的离散选择 |
+| Frustum `pc_hm` | 458 / 486 | 28 个 fixture 出现离散关联差异，已由单样本诊断归因到 Stage 1 TensorRT 数值变化触发的候选选择变化 |
 
-15 个最终检测失败中，`mini_val_CAM_FRONT_121` 的阈值内深度最大差约 `2.34 m`，应作为
-首个分段定位样本。其余严格失败多数由低分 Top-K 候选重排或小幅连续值漂移造成，不能据此
-宣称存在漏检、类别错误或 mAP/NDS 回归。
+15 个阈值内检测差异中，`mini_val_CAM_FRONT_121` 已完成分段诊断。结论是 C++ Frustum 在
+相同 Native Stage 1 heads 下与 Python 完全一致，C++ decode 在相同 Native heads 下也完全
+一致；差异首先来自 Stage 1 TensorRT 的数值变化，并被 Frustum 的离散候选选择放大。其余
+严格失败主要由低分 Top-K 候选重排或小幅连续值漂移造成，不能据此宣称存在漏检、类别错误或
+mAP/NDS 回归。
 
-为定位差异，Native C++ 运行器支持 `--fixture <名称> --debug`。该模式只运行一个 fixture，
-导出 Stage1/Stage2 原始 heads 及两组 proposal；服务器端
-`scripts/diagnose_native_fixture.py` 会执行以下隔离链路：
+本次定位使用 Native C++ 运行器的 `--fixture <名称> --debug`，导出 Stage1/Stage2 原始
+heads 及两组 proposal；服务器端 `scripts/diagnose_native_fixture.py` 已执行以下隔离链路：
 
 ```text
 Native Stage1 -> Python Frustum  ┐
@@ -67,8 +68,31 @@ Native Stage1 + Native Stage2 -> Python decode
 Native Stage1 + Native Stage2 -> C++ decode
 ```
 
-这个对照可将问题分别归因到 Stage1 TensorRT、C++ Frustum、Stage2 对输入的响应或 C++ decode，
-避免直接放宽容差掩盖语义差异。
+该对照已将差异归因到 Stage1 TensorRT 数值与其后的离散 Frustum 选择，而非 C++ Frustum 或
+C++ decode 的逻辑复现错误。Stage2 输出存在上游 `pc_hm` 已变化的条件，不能据此单独判定
+Stage2 TensorRT 存在独立错误。
+
+## 全量官方指标
+
+`mini_val_model_last` 的 486 路相机 fixture 对应 81 个 nuScenes `mini_val` sample。转换使用
+项目现有的 `nuScenes.getEvalFormatItem` 坐标变换，保留每相机 Top-100 合法候选，按 sample
+合并六路相机并按官方规则截取 Top-500。两侧均提交 40,500 个检测框；评估未使用
+`CONF_THRESH=0.3`，因为该配置在项目中只用于可视化，不属于官方 mAP/NDS 计算。
+
+| 指标 | PyTorch 参考 | Orin native | native - PyTorch |
+| --- | ---: | ---: | ---: |
+| mAP | 0.28972485 | 0.28972010 | -0.00000474 |
+| NDS | 0.35549418 | 0.35548955 | -0.00000463 |
+| mATE | 0.70581827 | 0.70591086 | +0.00009259 |
+| mASE | 0.48650430 | 0.48647991 | -0.00002439 |
+| mAOE | 0.59536961 | 0.59533749 | -0.00003212 |
+| mAVE | 0.79193444 | 0.79192418 | -0.00001026 |
+| mAAE | 0.31405586 | 0.31405262 | -0.00000324 |
+
+因此，当前 `mini_val` 全量结果确认：局部数值和离散候选差异存在，但在已验证的后半段部署
+边界内没有形成可观测的整体 mAP/NDS 退化。指标文件位于
+`output/server/nuscenes_evaluation/mini_val_model_last/{pytorch,native}_metrics/metrics_summary.json`；
+转换与复现入口为 `scripts/export_nuscenes_batch_results.py`。
 
 ## 目录与交接文件
 
@@ -226,7 +250,7 @@ python scripts/verify_frustum_association.py \
   --device cuda
 ```
 
-当前 fixture 的结果为 `max_abs_error=0`、`elements_exceeding_atol=0`。
+固定 fixture 的结果为 `max_abs_error=0`、`elements_exceeding_atol=0`。
 
 ## Orin：Stage 2 TensorRT
 
@@ -288,7 +312,7 @@ python scripts/verify_decode_pipeline.py \
   --fail-on-mismatch
 ```
 
-当前 fixture 的结果：proposal source location 完全一致，`score >= 0.3` 的候选数均为
+固定 fixture 的结果：proposal source location 完全一致，`score >= 0.3` 的候选数均为
 `19`；最大 2D 框误差为 `0.031` 原图像素。结果写入
 `decoded_tensorrt_outputs.npz` 和 `decode_verification.json`。
 
@@ -330,16 +354,3 @@ CSV 为可读的最终结果接口，但未覆盖 `Detection` 内的尺寸、amo
 3D 八角点。内存接口保留这些字段；若需要文件级全字段回归，应增加结构化 JSON 或二进制
 调试导出。
 
-## 推进顺序
-
-1. 建立多样本**等价性回归集**：从已有候选样本中挑选不同类别、距离、遮挡和雷达点密度的
-   样本，逐样本导出 fixture，复用当前 C++ 验证器检查 `pc_hm`、候选排序和最终字段。该步骤
-   检查部署实现的泛化正确性，规模可先控制在 20 至 50 个样本。
-2. 进行 Backbone TensorRT 化的可行性实现与逐层/最终 `features` 对齐验证。它是当前从原始
-   图像端到端部署的唯一主链缺口；重点是 DLA-34 的 `torchvision::deform_conv2d` 对应的
-   TensorRT plugin 或经过精度重新验证的可部署替代骨干。
-3. Backbone 接通、图像预处理与雷达预处理纳入同一原生 runner 后，在完整验证集执行 nuScenes
-   官方评测，报告 mAP、NDS 和各类别/距离分段指标。此时指标才代表完整部署系统，而不是
-   “PyTorch Backbone + 原生后半段”的混合链路。
-4. 基于端到端 profile 决定是否将 Frustum 改为 CUDA。当前 CPU 版本先保证了语义正确性，
-   且 GPU/CPU 往返是否值得消除应由耗时数据决定。

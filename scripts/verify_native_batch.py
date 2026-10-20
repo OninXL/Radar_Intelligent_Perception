@@ -1,15 +1,15 @@
-"""批量验证 CenterFusion 原生后半段输出与 PyTorch fixture 参考的一致性。
-
+"""
+批量验证 CenterFusion 原生后半段输出与 PyTorch fixture 参考的一致性
 输入是服务器端批量 fixture 与 Orin C++ batch runner 的输出目录。每个 fixture 输出三类结论：
 1. 全部 Top-K 的严格回归结果，用于发现低分候选重排和浮点漂移；
 2. score >= CONF_THRESH 的最终检测结果，用于判断实际业务输出是否变化；
-3. C++ Frustum 的 pc_hm.f32.bin 与 pc_hm_reference.npy 的独立结果。
+3. C++ Frustum 的 pc_hm.f32.bin 与 pc_hm_reference.npy 的独立结果；
 
 示例：
     python scripts/verify_native_batch.py \
-        --fixtures-root output/server/batch_fixtures/mini_val_model_last \
-        --native-root output/orin/native_batch/mini_val_model_last \
-        --output-dir output/server/batch_verification/mini_val_model_last \
+        --fixtures-root <批量 fixture 根目录> \
+        --native-root <C++ batch runner 的输出根目录> \
+        --output-dir <验证报告目录> \
         --fail-on-mismatch
 """
 import argparse

@@ -1,14 +1,14 @@
-"""定位单个 CenterFusion Native Pipeline fixture 的分阶段差异。
-
+"""
+定位单个 CenterFusion Native Pipeline fixture 的分阶段差异
 输入是 --debug 导出的 C++ 原始 heads 与服务器 batch fixture。脚本复用原始
 Python Frustum 和 decode，以相同输入分别驱动 Python/C++ 实现，从而区分：
-Stage1 TensorRT、C++ Frustum、Stage2 输入/推理、C++ decode 中的哪一段引入差异。
+Stage1 TensorRT、C++ Frustum、Stage2 输入/推理、C++ decode 中的哪一段引入差异
 
 示例：
     python scripts/diagnose_native_fixture.py \
-        --fixture-dir output/server/batch_fixtures/mini_val_model_last/mini_val_CAM_FRONT_121 \
-        --native-dir output/orin/native_diagnostics/mini_val_CAM_FRONT_121 \
-        --output-dir output/server/native_diagnostics/mini_val_CAM_FRONT_121
+        --fixture-dir <批量 fixture 根目录> \
+        --native-dir <C++ --debug 运行产生的 fixture 输出目录> \
+        --output-dir <诊断报告输出目录>
 """
 import argparse
 import json

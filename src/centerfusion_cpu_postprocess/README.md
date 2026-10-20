@@ -11,6 +11,9 @@ Stage 1 输出 -> Frustum Association -> pc_hm -> Stage 2 输出 -> decode/postp
 `centerfusion::Tensor` 表示连续 `float32` NCHW buffer；当前实现与导出的 engine
 一致，仅支持 `batch=1`。
 
+本模块的 C++ Frustum 和 decode/postprocess 已完成真实 TensorRT heads 的分段验证和
+`mini_val` 批量指标验证。验证边界从预计算 Backbone `features` 开始，不包含 Backbone。
+
 ## 模块内容
 
 - `DecodeProposals`：复现 heatmap 的逐类 3x3 NMS、逐类 top-K 及全类别 top-K 排序。
@@ -56,7 +59,7 @@ ctest --test-dir build/centerfusion_cpu_postprocess --output-on-failure
 `centerfusion_cpu_postprocess_smoke_test` 使用确定性合成数据，覆盖 proposal 提取、
 Frustum heatmap 和 decode/postprocess 主路径。CTest 已通过。
 
-## 已验证结果
+## 已完成验证结果
 
 本库已通过 `centerfusion_trt_runtime` 接入真实 Stage 1/Stage 2 TensorRT engine，使用
 `mini_val_CAM_FRONT_187` fixture 完成原生链路验证：
@@ -72,6 +75,17 @@ Frustum heatmap 和 decode/postprocess 主路径。CTest 已通过。
 
 以上误差包含 TensorRT 网络输出与原始 PyTorch 输出之间的 FP32/TF32 数值差异；它们不等同于
 CPU 后处理单独引入的误差。完整报告由 `scripts/verify_native_pipeline.py` 生成。
+
+批量 `mini_val_model_last` 诊断进一步完成了实现归因。对
+`mini_val_CAM_FRONT_121`，Python Frustum 与 C++ Frustum 在相同 Native Stage 1 heads
+下的 `pc_hm` 完全一致；Python decode 与 C++ decode 在相同 Native Stage 1/Stage 2 heads
+下的最终字段也完全一致。该结果确认 CPU 后处理逻辑没有引入观测到的差异。局部差异首先来自
+Stage 1 TensorRT 数值，并可通过 Frustum 的离散候选选择传递至 Stage 2。
+
+在全部 486 个相机 fixture（81 个 `mini_val` sample）上，使用相同坐标转换和官方 nuScenes
+评估，PyTorch 参考为 `mAP=0.28972485`、`NDS=0.35549418`，native 后半段为
+`mAP=0.28972010`、`NDS=0.35548955`。差值分别为 `-4.74e-06` 和 `-4.63e-06`，确认当前
+C++ 后处理与 TensorRT 后半段的局部数值差异没有形成可观测的整体指标退化。
 
 ## 模块边界
 
