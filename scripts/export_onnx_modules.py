@@ -20,6 +20,12 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 from torch import nn
+from onnx_deform_conv import (
+    CUSTOM_DOMAIN,
+    CUSTOM_OP_TYPE,
+    CUSTOM_OP_VERSION,
+    register_deform_conv2d_symbolic,
+)
 from _centerfusion import (
     CENTERFUSION_ROOT,
     OUTPUT_ROOT,
@@ -107,10 +113,18 @@ def parse_args():
         action="store_true",
         help="Try the known‑blocked DLA backbone export and record the exporter error.",
     )
+    parser.add_argument(
+        "--register-dcn-symbolic",
+        action="store_true",
+        help=(
+            "Register com.centerfusion::ModulatedDeformConv for torchvision::deform_conv2d "
+            "before exporting the backbone."
+        ),
+    )
     return parser.parse_args()
 
 
-def export_graph(module, inputs, path, input_names, output_names, opset):
+def export_graph(module, inputs, path, input_names, output_names, opset, custom_opsets=None):
     """导出单个pytorch模块为ONNX文件"""
     torch.onnx.export(
         module,
@@ -121,7 +135,57 @@ def export_graph(module, inputs, path, input_names, output_names, opset):
         opset_version=opset,
         do_constant_folding=True,
         dynamo=False,
+        custom_opsets=custom_opsets,
     )
+
+
+def inspect_backbone_custom_nodes(path):
+    """校验导出的backbone onnx中自定义节点契约是否符合预期"""
+    import onnx
+
+    onnx_model = onnx.load(str(path))
+    onnx.checker.check_model(onnx_model)
+    custom_nodes = [
+        node
+        for node in onnx_model.graph.node
+        if node.domain == CUSTOM_DOMAIN and node.op_type == CUSTOM_OP_TYPE
+    ]
+    expected_attributes = {
+        "stride_h",
+        "stride_w",
+        "pad_h",
+        "pad_w",
+        "dilation_h",
+        "dilation_w",
+        "groups",
+        "offset_groups",
+        "use_mask",
+    }
+    for index, node in enumerate(custom_nodes):
+        attributes = {attribute.name for attribute in node.attribute}
+        if attributes != expected_attributes:
+            raise ValueError(
+                f"Backbone custom node {index} attributes {sorted(attributes)} do not match "
+                f"the plugin contract {sorted(expected_attributes)}"
+            )
+        if len(node.input) != 5:
+            raise ValueError(
+                f"Backbone custom node {index} has {len(node.input)} inputs; expected "
+                "input, offset, mask, weight, bias"
+            )
+    domain_versions = {item.domain: item.version for item in onnx_model.opset_import}
+    if domain_versions.get(CUSTOM_DOMAIN) != CUSTOM_OP_VERSION:
+        raise ValueError(
+            f"Backbone custom domain version {domain_versions.get(CUSTOM_DOMAIN)} does not match "
+            f"{CUSTOM_OP_VERSION}"
+        )
+    return {
+        "custom_domain": CUSTOM_DOMAIN,
+        "custom_op_type": CUSTOM_OP_TYPE,
+        "custom_op_version": CUSTOM_OP_VERSION,
+        "custom_node_count": len(custom_nodes),
+        "custom_node_input_order": ["input", "offset", "mask", "weight", "bias"],
+    }
 
 
 def compare_outputs(name, expected, actual):
@@ -155,6 +219,10 @@ def verify_graph(path, inputs, expected, input_names):
 
 def main():
     args = parse_args()
+    if args.register_dcn_symbolic and not (args.attempt_backbone or args.require_backbone):
+        raise ValueError("--register-dcn-symbolic requires --attempt-backbone or --require-backbone")
+    if args.register_dcn_symbolic:
+        register_deform_conv2d_symbolic(args.opset)
     fixture_dir = input_path(args.fixture_dir)
     manifest = json.loads((fixture_dir / "manifest.json").read_text())
     updateConfig(config, SimpleNamespace(cfg=str(input_path(args.cfg)), opts=[]))
@@ -273,6 +341,8 @@ def main():
         "graphs": {},
     }
 
+    custom_opsets = {CUSTOM_DOMAIN: CUSTOM_OP_VERSION} if args.register_dcn_symbolic else None
+
     if args.attempt_backbone or args.require_backbone:
         graphs.insert(0, ("backbone", backbone, (image,), ["image"], ["features"], (features,)))
     else:
@@ -284,12 +354,24 @@ def main():
     for name, module, inputs, input_names, output_names, reference in graphs:
         path = output_dir / f"{name}.onnx"
         try:
-            export_graph(module, inputs, path, input_names, output_names, args.opset)
+            graph_custom_opsets = custom_opsets if name == "backbone" else None
+            export_graph(
+                module, inputs, path, input_names, output_names, args.opset, graph_custom_opsets
+            )
             graph_result = {"path": str(path), "status": "exported"}
+            if name == "backbone" and args.register_dcn_symbolic:
+                graph_result["custom_dcn"] = inspect_backbone_custom_nodes(path)
             if args.verify:
-                graph_result["max_abs_error"] = verify_graph(
-                    path, inputs, [item.detach().cpu().numpy() for item in reference], input_names
-                )
+                if name == "backbone" and args.register_dcn_symbolic:
+                    graph_result["onnxruntime_verification"] = {
+                        "status": "skipped",
+                        "reason": "ONNX Runtime has no com.centerfusion ModulatedDeformConv kernel; "
+                        "validate this graph with the TensorRT plugin on Orin.",
+                    }
+                else:
+                    graph_result["max_abs_error"] = verify_graph(
+                        path, inputs, [item.detach().cpu().numpy() for item in reference], input_names
+                    )
             result["graphs"][name] = graph_result
             print(f"Exported {path}")
         except Exception as exc:
