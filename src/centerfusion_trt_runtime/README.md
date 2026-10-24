@@ -27,6 +27,26 @@ PyTorch 参考为 `mAP=0.28972485`、`NDS=0.35549418`，差值分别为 `-4.74e-
 因此局部数值差异没有造成可观测的整体指标退化。评估结果位于
 `output/server/nuscenes_evaluation/mini_val_model_last/`。
 
+## 模块结构
+
+```
+src/centerfusion_trt_runtime/
+├── include/centerfusion_trt_runtime/   # 公共头文件
+│   ├── trt_pipeline.hpp                # NativePipeline 主接口
+│   ├── plugins/                        # TensorRT 自定义算子头文件
+│   │   └── modulated_deform_conv_plugin.hpp
+│   └── tools/                          # 工具辅助头文件
+│       └── native_pipeline_io.hpp      # I/O 辅助函数
+├── src/                                # 核心实现
+│   └── trt_pipeline.cpp
+├── plugins/                            # TensorRT 插件实现
+│   ├── modulated_deform_conv_plugin.cpp
+│   └── modulated_deform_conv_cuda.cu
+└── tools/                              # 命令行工具实现
+    ├── native_pipeline_main.cpp
+    └── native_batch_pipeline_main.cpp
+```
+
 ## 模块内容
 
 - `NativePipeline`：封装 Stage 1 engine、Frustum、Stage 2 engine 和最终 decode。
@@ -36,6 +56,7 @@ PyTorch 参考为 `mAP=0.28972485`、`NDS=0.35549418`，差值分别为 `-4.74e-
   上传并执行 Stage 2，最后将两阶段结果交由 C++ decode/postprocess 转为 `Detection[]`。
 - `centerfusion_native_pipeline`：固定 fixture 的命令行验证程序，负责读取 features、
   `pc_dep`、相机标定，写出中间 `pc_hm` 和最终检测 CSV。
+- `ModulatedDeformConvPlugin`：实现 DCNv2 (Modulated Deformable Convolution v2) 的 TensorRT 自定义算子。
 
 ## Tensor 契约
 

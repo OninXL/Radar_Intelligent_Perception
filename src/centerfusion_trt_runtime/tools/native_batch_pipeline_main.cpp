@@ -1,5 +1,5 @@
 #include "centerfusion_trt_runtime/trt_pipeline.hpp"
-#include "native_pipeline_io.hpp"
+#include "centerfusion_trt_runtime/tools/native_pipeline_io.hpp"
 
 #include <algorithm>
 #include <filesystem>

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(centerfusion_trt_runtime LANGUAGES CXX)
+project(centerfusion_trt_runtime LANGUAGES CXX CUDA)
 
 enable_testing()
 
@@ -19,6 +19,8 @@ add_subdirectory(
 
 add_library(centerfusion_trt_runtime STATIC
   src/trt_pipeline.cpp
+  plugins/modulated_deform_conv_plugin.cpp
+  plugins/modulated_deform_conv_cuda.cu
 )
 target_compile_features(centerfusion_trt_runtime PUBLIC cxx_std_17)
 target_include_directories(centerfusion_trt_runtime
@@ -29,7 +31,7 @@ target_include_directories(centerfusion_trt_runtime
 )
 target_link_libraries(centerfusion_trt_runtime
   PUBLIC centerfusion_cpu_postprocess
-  PRIVATE ${TENSORRT_LIBRARY} CUDA::cudart
+  PRIVATE ${TENSORRT_LIBRARY} CUDA::cudart CUDA::cublas nvinfer_plugin
 )
 
 add_executable(centerfusion_native_pipeline
