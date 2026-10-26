@@ -99,8 +99,8 @@ std::vector<float> Reference(
           for (int kernel_y = 0; kernel_y < kKernel; ++kernel_y) {
             for (int kernel_x = 0; kernel_x < kKernel; ++kernel_x) {
               const int kernel_index = kernel_y * kKernel + kernel_x;
-              const float sample_y = output_y - 1 + kernel_y + offset[kernel_index * spatial + output_index];
-              const float sample_x = output_x - 1 + kernel_x + offset[(kKernel * kKernel + kernel_index) * spatial + output_index];
+              const float sample_y = output_y - 1 + kernel_y + offset[(2 * kernel_index) * spatial + output_index];
+              const float sample_x = output_x - 1 + kernel_x + offset[(2 * kernel_index + 1) * spatial + output_index];
               const float sampled = Bilinear(input_plane, height, width, sample_y, sample_x);
               const float kernel_weight = weight[
                   (output_channel * in_channels + input_channel) * kKernel * kKernel + kernel_index];

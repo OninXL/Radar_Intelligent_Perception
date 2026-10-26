@@ -112,6 +112,22 @@ LD_PRELOAD=$PWD/build/centerfusion_trt_runtime/libcenterfusion_dcn_plugin.so \
 该 backbone ONNX 是静态 `[1,3,448,800]` 输入，构建时不要传 `--shapes`。生成或反序列化
 该 engine 的应用程序也必须在 TensorRT runtime 创建前加载同一个 `.so`。
 
+已有 backbone engine 时，使用固定 fixture 验证输出特征：
+
+```bash
+python scripts/verify_backbone_tensorrt.py \
+  --engine output/orin/tensorrt/mini_val_CAM_FRONT_187/backbone.fp32.engine \
+  --image output/server/fixtures/mini_val_CAM_FRONT_187/image.npy \
+  --reference output/server/onnx/mini_val_CAM_FRONT_187/backbone_symbolic/features.npy \
+  --plugin build/centerfusion_trt_runtime/libcenterfusion_dcn_plugin.so \
+  --output-dir output/orin/tensorrt/mini_val_CAM_FRONT_187 \
+  --fail-on-mismatch
+```
+
+验证脚本会检查 `image -> features` 的 I/O 名称和 shape，并写出
+`backbone_tensorrt_features.npy` 与 `backbone_tensorrt_verification.json`。当前默认
+容差为 `atol=1e-3, rtol=1e-3`；先确认单算子和 backbone 特征误差，再接入 Stage 1。
+
 ## 已执行的固定 Fixture 验证
 
 ```bash

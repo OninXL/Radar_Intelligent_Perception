@@ -99,13 +99,13 @@ __global__ void modulated_deformable_im2col_kernel(
       for (int j = 0; j < kernel_w; ++j) {
         const int kernel_index = i * kernel_w + j;
         const int data_offset_h_ptr =
-            (deformable_group_index * 2 * kernel_h * kernel_w + kernel_index) *
+            (deformable_group_index * 2 * kernel_h * kernel_w + 2 * kernel_index) *
                 height_col * width_col +
             h_col * width_col + w_col;
 
-        // torchvision offset 的通道布局是 [dy_0..dy_K-1, dx_0..dx_K-1]。
+        // torchvision offset 的通道布局是 [dy_0, dx_0, dy_1, dx_1, ...]。
         const int data_offset_w_ptr =
-            data_offset_h_ptr + kernel_h * kernel_w * height_col * width_col;
+            data_offset_h_ptr + height_col * width_col;
         const int data_mask_hw_ptr =
             ((deformable_group_index * kernel_h * kernel_w + i * kernel_w + j)) *
                 height_col * width_col +

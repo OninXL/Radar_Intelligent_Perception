@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 
 namespace centerfusion::trt_runtime::plugins {
 
@@ -12,6 +13,9 @@ constexpr const char* kPLUGIN_VERSION = "1";
 // TensorRT ONNX fallback parser 以空 namespace 查询自定义节点；
 // ONNX domain 的 namespace 只用于 ONNX 图中的算子域，并不会映射为 plugin namespace。
 constexpr const char* kPLUGIN_NAMESPACE = "";
+
+std::mutex g_cublas_mutex;
+cublasHandle_t g_cublas_handle = nullptr;
 }  // namespace
 
 // ============================================================================
@@ -179,15 +183,46 @@ int ModulatedDeformConvPlugin::enqueue(
       cublasHandle_t cublas_handle,
       cudaStream_t stream);
 
-  // 第一版仅覆盖已导出模型的静态 FP32 DCNv2 契约。
+  // 确保 cublas_handle_ 已初始化
+  if (cublas_handle_ == nullptr) {
+    std::lock_guard<std::mutex> lock(g_cublas_mutex);
+    if (g_cublas_handle == nullptr) {
+      cublasStatus_t status = cublasCreate(&g_cublas_handle);
+      if (status != CUBLAS_STATUS_SUCCESS) {
+        g_cublas_handle = nullptr;
+        std::cerr << "[DCN Plugin] cublasCreate failed in enqueue with status: "
+                  << status << std::endl;
+        return 1;
+      }
+      status = cublasSetMathMode(g_cublas_handle, CUBLAS_PEDANTIC_MATH);
+      if (status != CUBLAS_STATUS_SUCCESS) {
+        std::cerr << "[DCN Plugin] cublasSetMathMode failed in enqueue with status: "
+                  << status << std::endl;
+        return 1;
+      }
+      std::cerr << "[DCN Plugin] cuBLAS handle lazily initialized" << std::endl;
+    }
+    cublas_handle_ = g_cublas_handle;
+  }
+  // 设置 cuBLAS 流
+  std::lock_guard<std::mutex> lock(g_cublas_mutex);
+  cublasStatus_t stream_status = cublasSetStream(cublas_handle_, stream);
+  if (stream_status != CUBLAS_STATUS_SUCCESS) {
+    std::cerr << "[DCN Plugin] cublasSetStream failed with status: "
+              << stream_status << std::endl;
+    return 1;
+  }
   if (batch != 1 || kernel_h_ != 3 || kernel_w_ != 3 || stride_h_ != 1 ||
       stride_w_ != 1 || pad_h_ != 1 || pad_w_ != 1 || dilation_h_ != 1 ||
-      dilation_w_ != 1 || groups_ != 1 || offset_groups_ != 1 ||
-      cublas_handle_ == nullptr) {
+      dilation_w_ != 1 || groups_ != 1 || offset_groups_ != 1) {
+    std::cerr << "[DCN Plugin] Unsupported parameters: batch=" << batch
+              << " kernel=" << kernel_h_ << "x" << kernel_w_
+              << " stride=" << stride_h_ << "x" << stride_w_
+              << " groups=" << groups_ << " offset_groups=" << offset_groups_ << std::endl;
     return 1;
   }
 
-  if (!modulated_deform_conv_cuda_forward(
+  bool success = modulated_deform_conv_cuda_forward(
       static_cast<const float*>(input),
       static_cast<const float*>(weight),
       static_cast<const float*>(bias),
@@ -202,7 +237,10 @@ int ModulatedDeformConvPlugin::enqueue(
       pad_h_, pad_w_,
       dilation_h_, dilation_w_,
       groups_, offset_groups_,
-      cublas_handle_, stream)) {
+      cublas_handle_, stream);
+
+  if (!success) {
+    std::cerr << "[DCN Plugin] CUDA forward failed" << std::endl;
     return 1;
   }
 
@@ -226,14 +264,30 @@ const char* ModulatedDeformConvPlugin::getPluginVersion() const noexcept {
 }
 
 int ModulatedDeformConvPlugin::initialize() noexcept {
-  return cublasCreate(&cublas_handle_) == CUBLAS_STATUS_SUCCESS ? 0 : 1;
+  if (cublas_handle_ != nullptr) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(g_cublas_mutex);
+  if (g_cublas_handle == nullptr) {
+    cublasStatus_t status = cublasCreate(&g_cublas_handle);
+    if (status != CUBLAS_STATUS_SUCCESS) {
+      g_cublas_handle = nullptr;
+      std::cerr << "[DCN Plugin] cublasCreate failed with status: " << status << std::endl;
+      return 1;
+    }
+    status = cublasSetMathMode(g_cublas_handle, CUBLAS_PEDANTIC_MATH);
+    if (status != CUBLAS_STATUS_SUCCESS) {
+      std::cerr << "[DCN Plugin] cublasSetMathMode failed with status: " << status << std::endl;
+      return 1;
+    }
+    std::cout << "[DCN Plugin] cuBLAS handle created successfully" << std::endl;
+  }
+  cublas_handle_ = g_cublas_handle;
+  return 0;
 }
 
 void ModulatedDeformConvPlugin::terminate() noexcept {
-  if (cublas_handle_ != nullptr) {
-    cublasDestroy(cublas_handle_);
-    cublas_handle_ = nullptr;
-  }
+  cublas_handle_ = nullptr;
 }
 
 size_t ModulatedDeformConvPlugin::getSerializationSize() const noexcept {
