@@ -1,7 +1,6 @@
 #include <cuda_runtime.h>
 #include <device_launch_parameters.h>
-
-#include <cstdio>
+#include <cublas_v2.h>
 
 namespace centerfusion::trt_runtime::plugins {
 
@@ -79,10 +78,11 @@ __global__ void modulated_deformable_im2col_kernel(
     const int h_in = h_col * stride_h - pad_h;
     const int w_in = w_col * stride_w - pad_w;
 
-    // 指向当前 batch 和 channel 的数据
+    // col 使用 [N, C*kH*kW, Hout*Wout] 行主序布局
     float* data_col_ptr =
         data_col +
-        ((c_col * batch_size + b_col) * height_col + h_col) * width_col + w_col;
+        (b_col * num_channels * kernel_h * kernel_w + c_col) * height_col * width_col +
+        h_col * width_col + w_col;
     const float* data_im_ptr =
         data_im + (b_col * num_channels + c_im) * height * width;
     const float* data_offset_ptr =
@@ -97,12 +97,15 @@ __global__ void modulated_deformable_im2col_kernel(
     // 遍历 kernel 的每个位置
     for (int i = 0; i < kernel_h; ++i) {
       for (int j = 0; j < kernel_w; ++j) {
+        const int kernel_index = i * kernel_w + j;
         const int data_offset_h_ptr =
-            ((deformable_group_index * 2 * kernel_h * kernel_w +
-              i * kernel_w + j) * 2) *
+            (deformable_group_index * 2 * kernel_h * kernel_w + kernel_index) *
                 height_col * width_col +
             h_col * width_col + w_col;
-        const int data_offset_w_ptr = data_offset_h_ptr + height_col * width_col;
+
+        // torchvision offset 的通道布局是 [dy_0..dy_K-1, dx_0..dx_K-1]。
+        const int data_offset_w_ptr =
+            data_offset_h_ptr + kernel_h * kernel_w * height_col * width_col;
         const int data_mask_hw_ptr =
             ((deformable_group_index * kernel_h * kernel_w + i * kernel_w + j)) *
                 height_col * width_col +
@@ -123,14 +126,14 @@ __global__ void modulated_deformable_im2col_kernel(
 
         // 应用 modulation mask
         *data_col_ptr = val * mask_value;
-        data_col_ptr += batch_size * height_col * width_col;
+        data_col_ptr += height_col * width_col;
       }
     }
   }
 }
 
 // 启动 im2col kernel 的主机函数
-void modulated_deformable_im2col_cuda(
+bool modulated_deformable_im2col_cuda(
     const float* data_im,
     const float* data_offset,
     const float* data_mask,
@@ -179,11 +182,26 @@ void modulated_deformable_im2col_cuda(
       height_col,
       width_col,
       data_col);
+  return cudaGetLastError() == cudaSuccess;
 }
 
-// 完整的 Modulated Deformable Convolution Forward 实现
-// 这个函数组合 im2col 和 GEMM 来完成卷积
-void modulated_deform_conv_cuda_forward(
+// 同一个通道 C 的所有空间位置 (H,W)、所有 batch 样本，加上同一个 bias
+__global__ void add_bias_kernel(
+    float* output,
+    const float* bias,
+    int out_channels,
+    int spatial_size,
+    int element_count) {
+  for (int index = blockIdx.x * blockDim.x + threadIdx.x; index < element_count;
+       index += blockDim.x * gridDim.x) {
+    const int channel = (index / spatial_size) % out_channels;
+    output[index] += bias[channel];
+  }
+}
+
+// 当前模型固定 groups=offset_groups=1。每个 batch 的 col 矩阵为
+// [Cin*kH*kW, Hout*Wout]，随后与 [Cout, Cin*kH*kW] 的权重相乘。
+bool modulated_deform_conv_cuda_forward(
     const float* input,
     const float* weight,
     const float* bias,
@@ -208,22 +226,49 @@ void modulated_deform_conv_cuda_forward(
     int dilation_w,
     int groups,
     int offset_groups,
+    cublasHandle_t cublas_handle,
     cudaStream_t stream) {
-  // 这是一个简化实现框架
-  // 完整实现需要：
-  // 1. 分配 workspace 用于 im2col 的 column buffer
-  // 2. 调用 modulated_deformable_im2col_cuda 将输入转换为 column 格式
-  // 3. 使用 cuBLAS 执行 GEMM (矩阵乘法) 完成卷积
-  // 4. 添加 bias
+  // 不支持分组卷积、不支持 offset 分组
+  if (workspace == nullptr || cublas_handle == nullptr || groups != 1 ||
+      offset_groups != 1 || bias == nullptr) {
+    return false;
+  }
 
-  // TODO: 完整实现
-  // 当前这个框架展示了接口，实际使用时需要补充完整的 GEMM 调用
+  // 开辟的临时缓冲区并生成 col 矩阵 [Cin*kH*kW, Hout*Wout]
+  float* col = static_cast<float*>(workspace);
+  if (!modulated_deformable_im2col_cuda(
+          input, offset, mask, batch, in_channels, in_height, in_width,
+          out_height, out_width, kernel_h, kernel_w, pad_h, pad_w, stride_h,
+          stride_w, dilation_h, dilation_w, offset_groups, col, stream)) {
+    return false;
+  }
+  if (cublasSetStream(cublas_handle, stream) != CUBLAS_STATUS_SUCCESS) {
+    return false;
+  }
 
-  printf("[DCN Plugin] Forward called: batch=%d, in_ch=%d, out_ch=%d, "
-         "in_size=(%d,%d), out_size=(%d,%d), kernel=(%d,%d)\n",
-         batch, in_channels, out_channels,
-         in_height, in_width, out_height, out_width,
-         kernel_h, kernel_w);
+  const int kernel_elements = in_channels * kernel_h * kernel_w;
+  const int spatial_size = out_height * out_width;
+  const float alpha = 1.0F;
+  const float beta = 0.0F;
+  for (int batch_index = 0; batch_index < batch; ++batch_index) {
+    const float* batch_col = col + batch_index * kernel_elements * spatial_size;
+    float* batch_output = output + batch_index * out_channels * spatial_size;
+    // cuBLAS 是列主序：把 row-major col[K,M] 视为 [M,K]，weight[Cout,K]
+    // 视为 [K,Cout]，乘积的内存布局正好是 row-major output[Cout,M]。
+    if (cublasSgemm(
+            cublas_handle, CUBLAS_OP_N, CUBLAS_OP_N, spatial_size, out_channels,
+            kernel_elements, &alpha, batch_col, spatial_size, weight,
+            kernel_elements, &beta, batch_output, spatial_size) != CUBLAS_STATUS_SUCCESS) {
+      return false;
+    }
+  }
+
+  const int element_count = batch * out_channels * spatial_size;
+  constexpr int kThreads = 256;
+  const int blocks = (element_count + kThreads - 1) / kThreads;
+  add_bias_kernel<<<blocks, kThreads, 0, stream>>>(
+      output, bias, out_channels, spatial_size, element_count);
+  return cudaGetLastError() == cudaSuccess;
 }
 
 }  // namespace centerfusion::trt_runtime::plugins

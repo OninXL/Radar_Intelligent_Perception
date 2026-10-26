@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cublas_v2.h>
 #include <NvInfer.h>
 #include <NvInferPlugin.h>
 #include <NvInferRuntime.h>
@@ -99,6 +100,7 @@ class ModulatedDeformConvPlugin : public nvinfer1::IPluginV2DynamicExt {
   int groups_;
   int offset_groups_;
 
+  cublasHandle_t cublas_handle_ = nullptr;
   std::string namespace_;
 };
 

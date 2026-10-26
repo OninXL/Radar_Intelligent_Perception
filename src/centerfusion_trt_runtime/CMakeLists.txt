@@ -34,6 +34,34 @@ target_link_libraries(centerfusion_trt_runtime
   PRIVATE ${TENSORRT_LIBRARY} CUDA::cudart CUDA::cublas nvinfer_plugin
 )
 
+# TensorRT ONNX parser 和 trtexec 需要动态加载插件，静态 runtime 库无法满足这个入口。
+# 暂时保留 runtime 内的副本，避免影响既有 Stage 1/Stage 2 可执行程序的链接行为。
+add_library(centerfusion_dcn_plugin SHARED
+  plugins/modulated_deform_conv_plugin.cpp
+  plugins/modulated_deform_conv_cuda.cu
+)
+target_compile_features(centerfusion_dcn_plugin PUBLIC cxx_std_17)
+target_include_directories(centerfusion_dcn_plugin
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  PRIVATE
+    ${TENSORRT_INCLUDE_DIR}
+)
+target_link_libraries(centerfusion_dcn_plugin
+  PRIVATE ${TENSORRT_LIBRARY} CUDA::cudart CUDA::cublas nvinfer_plugin
+)
+
+add_executable(centerfusion_dcn_plugin_smoke_test
+  tests/modulated_deform_conv_smoke_test.cu
+)
+target_compile_features(centerfusion_dcn_plugin_smoke_test PRIVATE cxx_std_17)
+target_link_libraries(centerfusion_dcn_plugin_smoke_test
+  PRIVATE centerfusion_dcn_plugin CUDA::cudart CUDA::cublas
+)
+add_test(NAME centerfusion_dcn_plugin_smoke_test
+  COMMAND centerfusion_dcn_plugin_smoke_test
+)
+
 add_executable(centerfusion_native_pipeline
   tools/native_pipeline_main.cpp
 )

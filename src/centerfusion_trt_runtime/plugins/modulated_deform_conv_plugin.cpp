@@ -9,7 +9,9 @@ namespace centerfusion::trt_runtime::plugins {
 namespace {
 constexpr const char* kPLUGIN_NAME = "ModulatedDeformConv";
 constexpr const char* kPLUGIN_VERSION = "1";
-constexpr const char* kPLUGIN_NAMESPACE = "com.centerfusion";
+// TensorRT ONNX fallback parser 以空 namespace 查询自定义节点；
+// ONNX domain 的 namespace 只用于 ONNX 图中的算子域，并不会映射为 plugin namespace。
+constexpr const char* kPLUGIN_NAMESPACE = "";
 }  // namespace
 
 // ============================================================================
@@ -110,9 +112,15 @@ size_t ModulatedDeformConvPlugin::getWorkspaceSize(
     int nbInputs,
     const nvinfer1::PluginTensorDesc* outputs,
     int nbOutputs) const noexcept {
-  // DCN 实现可能需要 workspace（例如用于 im2col）
-  // 这里先返回 0，后续根据 CUDA kernel 实现调整
-  return 0;
+  if (nbInputs != 5 || nbOutputs != 1) return 0;
+  const auto& input_dims = inputs[0].dims;
+  const auto& output_dims = outputs[0].dims;
+  if (input_dims.nbDims != 4 || output_dims.nbDims != 4) return 0;
+  const size_t batch = static_cast<size_t>(input_dims.d[0]);
+  const size_t channels = static_cast<size_t>(input_dims.d[1]);
+  const size_t output_elements =
+      static_cast<size_t>(output_dims.d[2]) * static_cast<size_t>(output_dims.d[3]);
+  return batch * channels * kernel_h_ * kernel_w_ * output_elements * sizeof(float);
 }
 
 int ModulatedDeformConvPlugin::enqueue(
@@ -143,30 +151,7 @@ int ModulatedDeformConvPlugin::enqueue(
   int out_height = output_dims.d[2];
   int out_width = output_dims.d[3];
 
-  // 调用 CUDA kernel（这里先声明函数签名）
-  extern void modulated_deformable_im2col_cuda(
-      const float* data_im,
-      const float* data_offset,
-      const float* data_mask,
-      int batch_size,
-      int channels,
-      int height_im,
-      int width_im,
-      int height_col,
-      int width_col,
-      int kernel_h,
-      int kernel_w,
-      int pad_h,
-      int pad_w,
-      int stride_h,
-      int stride_w,
-      int dilation_h,
-      int dilation_w,
-      int deformable_group,
-      float* data_col,
-      cudaStream_t stream);
-
-  extern void modulated_deform_conv_cuda_forward(
+  extern bool modulated_deform_conv_cuda_forward(
       const float* input,
       const float* weight,
       const float* bias,
@@ -191,10 +176,18 @@ int ModulatedDeformConvPlugin::enqueue(
       int dilation_w,
       int groups,
       int offset_groups,
+      cublasHandle_t cublas_handle,
       cudaStream_t stream);
 
-  // 调用 CUDA forward 函数
-  modulated_deform_conv_cuda_forward(
+  // 第一版仅覆盖已导出模型的静态 FP32 DCNv2 契约。
+  if (batch != 1 || kernel_h_ != 3 || kernel_w_ != 3 || stride_h_ != 1 ||
+      stride_w_ != 1 || pad_h_ != 1 || pad_w_ != 1 || dilation_h_ != 1 ||
+      dilation_w_ != 1 || groups_ != 1 || offset_groups_ != 1 ||
+      cublas_handle_ == nullptr) {
+    return 1;
+  }
+
+  if (!modulated_deform_conv_cuda_forward(
       static_cast<const float*>(input),
       static_cast<const float*>(weight),
       static_cast<const float*>(bias),
@@ -209,7 +202,9 @@ int ModulatedDeformConvPlugin::enqueue(
       pad_h_, pad_w_,
       dilation_h_, dilation_w_,
       groups_, offset_groups_,
-      stream);
+      cublas_handle_, stream)) {
+    return 1;
+  }
 
   return 0;
 }
@@ -231,10 +226,14 @@ const char* ModulatedDeformConvPlugin::getPluginVersion() const noexcept {
 }
 
 int ModulatedDeformConvPlugin::initialize() noexcept {
-  return 0;
+  return cublasCreate(&cublas_handle_) == CUBLAS_STATUS_SUCCESS ? 0 : 1;
 }
 
 void ModulatedDeformConvPlugin::terminate() noexcept {
+  if (cublas_handle_ != nullptr) {
+    cublasDestroy(cublas_handle_);
+    cublas_handle_ = nullptr;
+  }
 }
 
 size_t ModulatedDeformConvPlugin::getSerializationSize() const noexcept {

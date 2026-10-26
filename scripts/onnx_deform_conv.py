@@ -37,6 +37,17 @@ def _static_output_type(input_value, weight, stride_h, stride_w, pad_h, pad_w, d
     output_w = (input_w + 2 * pad_w - dilation_w * (kernel_w - 1) - 1) // stride_w + 1
     return input_value.type().with_sizes([batch, output_channels, output_h, output_w])
 
+
+def _kernel_size_from_weight(weight):
+    """从静态卷积权重获取 kernel 尺寸，避免 TensorRT creator 依赖默认值。"""
+    weight_shape = symbolic_helper._get_tensor_sizes(weight)
+    if weight_shape is None or len(weight_shape) != 4:
+        raise RuntimeError(f"{TORCHVISION_DCN_OP}: weight 必须具有静态 OIHW shape")
+    kernel_h, kernel_w = weight_shape[2:]
+    if kernel_h is None or kernel_w is None:
+        raise RuntimeError(f"{TORCHVISION_DCN_OP}: kernel 尺寸必须静态确定")
+    return int(kernel_h), int(kernel_w)
+
 def deform_conv2d_symbolic(
     graph,
     input_value,
@@ -65,6 +76,7 @@ def deform_conv2d_symbolic(
     groups = _int_argument(groups, "groups")
     offset_groups = _int_argument(offset_groups, "offset_groups")
     use_mask = _int_argument(use_mask, "use_mask")
+    kernel_h, kernel_w = _kernel_size_from_weight(weight)
 
     # CenterFusion固定使用带mask的调制可变形卷积（DCNv2）
     if not use_mask:
@@ -78,6 +90,8 @@ def deform_conv2d_symbolic(
         mask,
         weight,
         bias,
+        kernel_h_i=kernel_h,
+        kernel_w_i=kernel_w,
         stride_h_i=stride_h,
         stride_w_i=stride_w,
         pad_h_i=pad_h,

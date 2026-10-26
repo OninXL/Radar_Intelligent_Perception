@@ -151,6 +151,8 @@ def inspect_backbone_custom_nodes(path):
         if node.domain == CUSTOM_DOMAIN and node.op_type == CUSTOM_OP_TYPE
     ]
     expected_attributes = {
+        "kernel_h",
+        "kernel_w",
         "stride_h",
         "stride_w",
         "pad_h",

@@ -85,6 +85,33 @@ ctest --test-dir build/centerfusion_trt_runtime --output-on-failure
 
 此工程通过 `add_subdirectory` 构建并链接 CPU 后处理库；CTest 会运行其 smoke test。
 
+## Backbone DCNv2 开发验证
+
+`centerfusion_dcn_plugin` 是供 ONNX parser 加载的共享库；当前实现严格覆盖
+CenterFusion 导出契约的 FP32、NCHW、batch=1、`3x3/s1/p1/d1`、`groups=1`、
+`offset_groups=1` DCNv2。先运行不依赖完整 backbone engine 的数值测试：
+
+```bash
+ctest --test-dir build/centerfusion_trt_runtime \
+  -R centerfusion_dcn_plugin_smoke_test --output-on-failure
+```
+
+TensorRT 10 的 `--dynamicPlugins` 入口要求新式 `getCreators` 导出；本插件目前使用
+legacy `IPluginV2DynamicExt` creator。因此构建 symbolic backbone 时需要在 parser 启动前
+预加载该库：
+
+```bash
+LD_PRELOAD=$PWD/build/centerfusion_trt_runtime/libcenterfusion_dcn_plugin.so \
+  /usr/src/tensorrt/bin/trtexec \
+  --onnx=output/server/onnx/mini_val_CAM_FRONT_187/backbone_symbolic/backbone.onnx \
+  --memPoolSize=workspace:2048 \
+  --noTF32 --skipInference \
+  --saveEngine=output/orin/tensorrt/mini_val_CAM_FRONT_187/backbone.fp32.engine
+```
+
+该 backbone ONNX 是静态 `[1,3,448,800]` 输入，构建时不要传 `--shapes`。生成或反序列化
+该 engine 的应用程序也必须在 TensorRT runtime 创建前加载同一个 `.so`。
+
 ## 已执行的固定 Fixture 验证
 
 ```bash
