@@ -186,7 +186,7 @@ def main():
         "execution_device": str(device),
         "versions": {
             "torch": torch.__version__,
-            "torchvision": torch.version.cuda,
+            "torchvision": torchvision.__version__,
             "cuda": torch.version.cuda,
             "torchvision_deform_conv2d_schema": str(
                 torch.ops.torchvision.deform_conv2d.default._schema

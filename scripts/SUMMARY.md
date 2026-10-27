@@ -35,9 +35,108 @@ Frustum/top-K 使用的位置会超出该严格门限，因此不能仅以整张
 的 `allclose` 判定最终检测是否变化。Stage 1 经过 Frustum 后 `pc_hm` 完全
 一致，说明固定 fixture 的候选框选择和雷达关联未受这些误差影响。
 
-本轮已完成链路的边界是 `features`：Frustum 与 decode/postprocess 已完成原生实现和批量
-验证。DLA-34 Backbone（含 `torchvision::deform_conv2d`）不属于本轮 TensorRT 化和指标结论
-范围；完整模型部署需要另行提供 TensorRT DeformConv plugin 或替换可部署骨干。
+已完成的官方 Orin 原生指标验证仍从预计算的 `features` 开始：Frustum 与 decode/postprocess
+已完成原生实现和批量验证。DLA-34 Backbone 的服务器端导出准备已完成；仓库也已包含 TensorRT
+DeformConv plugin、FP32 CUDA 核心和 smoke test。尚待在目标 Orin 上以本节 ONNX 契约实际完成
+parser、engine、feature 数值回归及端到端指标验证，因此本文既有 Orin 指标结论不包含 Backbone。
+
+## Backbone：服务器端导出准备
+
+针对 DLA-34 聚合层中的 `torchvision::deform_conv2d`，服务器端已完成自定义 ONNX 节点的
+导出契约与结构验证。该工作只改变 Backbone 的 ONNX 表示，不改变 PyTorch 模型、checkpoint、
+Stage 1/Stage 2 ONNX 或既有原生 C++ 后处理。
+
+### 已完成内容
+
+- 新增 `scripts/inspect_backbone_dcn.py`：加载与 fixture 一致的配置和 checkpoint，只执行
+  `forwardBackbone`，通过 hook 记录全部 DeformConv 的静态参数和真实运行时张量 shape。
+- 新增 `scripts/onnx_deform_conv.py`：为
+  `torchvision::deform_conv2d` 注册 legacy TorchScript ONNX symbolic，映射为
+  `com.centerfusion::ModulatedDeformConv`，自定义域版本为 `1`。
+- 更新 `scripts/export_onnx_modules.py`：新增 `--register-dcn-symbolic`；导出后使用 ONNX
+  checker 检查自定义域、节点数、输入数与属性集合。
+- 参考 fixture `mini_val_CAM_FRONT_187` 已确认 Backbone 边界为
+  `image float32 [1,3,448,800] -> features float32 [1,64,112,200]`；共有 `16` 个 DCNv2 调用。
+- 当前环境的实际来源算子 schema 为：
+
+  ```text
+  torchvision::deform_conv2d(
+    input, weight, offset, mask, bias,
+    stride_h, stride_w, pad_h, pad_w,
+    dilation_h, dilation_w, groups, offset_groups, use_mask
+  ) -> Tensor
+  ```
+
+### ONNX / TensorRT 插件契约
+
+每个 `com.centerfusion::ModulatedDeformConv` 节点有五个 NCHW 输入，顺序固定为：
+
+```text
+input, offset, mask, weight, bias
+```
+
+`conv_offset_mask`、`Split`、`Concat` 与 `Sigmoid` 仍为标准 ONNX 节点。`mask` 已是 Sigmoid
+输出，TensorRT plugin 必须直接使用该 `[0,1]` mask，不能再次执行 Sigmoid。权重和 bias 是 ONNX
+常量输入，plugin 不得将其硬编码到 `.so`。
+
+每个节点还带有以下整数属性：
+
+```text
+kernel_h, kernel_w,
+stride_h, stride_w,
+pad_h, pad_w,
+dilation_h, dilation_w,
+groups, offset_groups, use_mask
+```
+
+`kernel_h/kernel_w` 从静态 `OIHW` weight shape 提取。当前 16 个节点均为 `kernel=3x3`、
+`stride=1`、`pad=1`、`dilation=1`、`groups=1`、`offset_groups=1`、`use_mask=1`；实际运行时
+`offset` 为 `[B,18,H,W]`，`mask` 为 `[B,9,H,W]`。
+
+### 导出与验证
+
+在服务器的 `centerfusion` 环境执行：
+
+```bash
+# 用于导出算子契约
+python scripts/inspect_backbone_dcn.py \
+  --fixture-dir output/server/fixtures/mini_val_CAM_FRONT_187 \
+  --output output/server/onnx/mini_val_CAM_FRONT_187/backbone_probe/dcn_contract.json \
+  --device cuda
+
+# 导出各模型onnx图模型
+python scripts/export_onnx_modules.py \
+  --cfg third_party/CenterFusionDetect3D/configs/centerfusion_debug.yaml \
+  --fixture-dir output/server/fixtures/mini_val_CAM_FRONT_187 \
+  --output-dir output/server/onnx/mini_val_CAM_FRONT_187/backbone_symbolic \
+  --attempt-backbone --register-dcn-symbolic --require-backbone --verify
+```
+
+成功导出的 `backbone.onnx` 包含 `16` 个 `com.centerfusion::ModulatedDeformConv` 节点，且
+输出保持 `[1,64,112,200]`。`export_manifest.json` 会记录节点数量、域版本、输入顺序和
+ONNX Runtime 验证状态。
+
+ONNX Runtime 尚未实现 `com.centerfusion::ModulatedDeformConv` kernel，因此 Backbone 的
+`--verify` 会有意跳过 ONNX Runtime 数值执行；这不是导出失败。Backbone 数值验证的正确位置是
+Orin：加载同一契约的 TensorRT plugin、构建 engine 后，将其输出和 fixture 内的 PyTorch
+`features.npy` 比较，再接入现有 Stage 1 -> Frustum -> Stage 2 -> decode 批量回归。
+
+### 当前交接边界
+
+以下服务器侧产物应随同 Orin plugin 开发交接：
+
+```text
+output/server/onnx/mini_val_CAM_FRONT_187/backbone_probe/
+  dcn_contract.json                  # 16 个模块的真实参数和运行时 shape
+
+output/server/onnx/mini_val_CAM_FRONT_187/backbone_symbolic/
+  backbone.onnx                      # 含 16 个自定义 DCN 节点
+  features.npy                       # 同图像的 PyTorch Backbone 基准输出
+  export_manifest.json               # 导出及 ONNX 图结构检查结果
+```
+
+下一阶段在 Orin 使用仓库现有 plugin 实现完成 ONNX parser、engine 构建和 feature 数值回归。
+构建 engine 与 C++ 运行时反序列化时均须加载并注册同一 plugin `.so`。
 
 ## 批量回归与分段定位
 
