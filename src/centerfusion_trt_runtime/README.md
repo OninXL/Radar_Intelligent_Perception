@@ -132,13 +132,16 @@ python scripts/verify_backbone_tensorrt.py \
 
 ```bash
 build/centerfusion_trt_runtime/centerfusion_native_pipeline \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/backbone.fp32.engine \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1.fp32.engine \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage2.fp32.engine \
-  output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1_features.fp32.bin \
+  output/server/fixtures/mini_val_CAM_FRONT_187/image.npy \
   output/server/fixtures/mini_val_CAM_FRONT_187/pc_dep.npy \
   output/server/fixtures/mini_val_CAM_FRONT_187/calib.npy \
   1600 900 \
-  output/orin/native_pipeline/mini_val_CAM_FRONT_187
+  output/orin/backbone_chain/mini_val_CAM_FRONT_187/native_full \
+  build/centerfusion_trt_runtime/libcenterfusion_dcn_plugin.so \
+  --debug
 ```
 
 输出目录包含：
@@ -183,15 +186,15 @@ python scripts/verify_native_pipeline.py \
 
 ## 模块边界与当前实现方式
 
-程序用于固定 shape 的 fixture 验证，生产集成应直接调用 `NativePipeline::Run`，从上层
-接收 Backbone 生成的 `features` 与雷达预处理生成的 `pc_dep`。当前版本保留 Stage 1
+程序用于固定 shape 的 fixture 验证，完整单样本 CLI 从 `image.npy` 开始执行 Backbone。
+生产集成可直接调用 `NativePipeline::Run`，从上层接收图像与雷达预处理生成的 `pc_dep`。当前版本保留 Stage 1
 输出 D2H 和 `pc_hm` H2D 传输，以保持 CPU Frustum 的实现简单并验证数值语义；这属于
 实现方式，不改变 `NativePipeline` 的外部输入输出契约。
 
 ## 已完成的批量 Fixture 运行
 
-`centerfusion_native_batch_pipeline` 为 batch fixture 复用同一对 TensorRT engine 和执行
-上下文。它读取每个 fixture 的 `features.npy`、`pc_dep.npy`、`calib.npy` 与 `manifest.json`，
+`centerfusion_native_batch_pipeline` 为 batch fixture 复用 Backbone、Stage 1、Stage 2 三个
+TensorRT engine 和执行上下文。它读取每个 fixture 的 `image.npy`、`pc_dep.npy`、`calib.npy` 与 `manifest.json`，
 按 fixture 名写入结果目录。`--max-samples` 以 `sample_token` 为单位限制数量，选中的每个
 时间戳会包含该批量导出中的全部相机；`--skip-complete` 可在中断后跳过已有完整输出。
 `--fixture <名称>` 可只运行一个指定 fixture（可重复传入）；`--debug` 会额外导出原始
@@ -200,18 +203,22 @@ heads，仅应在单样本排查时使用。
 ```bash
 # 本次执行两个时间戳的六相机冒烟验证。
 build/centerfusion_trt_runtime/centerfusion_native_batch_pipeline \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/backbone.fp32.engine \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1.fp32.engine \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage2.fp32.engine \
   output/server/batch_fixtures/mini_val_model_last \
   output/orin/native_batch/mini_val_model_last \
+  build/centerfusion_trt_runtime/libcenterfusion_dcn_plugin.so \
   --max-samples 2
 
 # 随后完成完整 mini_val；已完成的 fixture 被跳过而不会重复运行。
 build/centerfusion_trt_runtime/centerfusion_native_batch_pipeline \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/backbone.fp32.engine \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1.fp32.engine \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage2.fp32.engine \
   output/server/batch_fixtures/mini_val_model_last \
   output/orin/native_batch/mini_val_model_last \
+  build/centerfusion_trt_runtime/libcenterfusion_dcn_plugin.so \
   --skip-complete
 ```
 
@@ -254,10 +261,12 @@ python scripts/verify_native_batch.py \
 
 ```bash
 build/centerfusion_trt_runtime/centerfusion_native_batch_pipeline \
+  output/orin/tensorrt/mini_val_CAM_FRONT_187/backbone.fp32.engine \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage1.fp32.engine \
   output/orin/tensorrt/mini_val_CAM_FRONT_187/stage2.fp32.engine \
   output/server/batch_fixtures/mini_val_model_last \
   output/orin/native_diagnostics/mini_val_model_last \
+  build/centerfusion_trt_runtime/libcenterfusion_dcn_plugin.so \
   --fixture mini_val_CAM_FRONT_121 \
   --debug
 ```

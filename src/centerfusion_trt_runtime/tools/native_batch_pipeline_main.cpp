@@ -2,6 +2,7 @@
 #include "centerfusion_trt_runtime/tools/native_pipeline_io.hpp"
 
 #include <algorithm>
+#include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -29,8 +30,10 @@ struct Fixture {
 
 // 命令行选项配置
 struct Options {
+  std::filesystem::path backbone_engine;
   std::filesystem::path stage1_engine;  // Stage1 TensorRT engine 路径
   std::filesystem::path stage2_engine;  // Stage2 TensorRT engine 路径
+  std::filesystem::path plugin;
   std::filesystem::path fixtures_root;  // fixtures 根目录
   std::filesystem::path output_root;    // 输出根目录
   int max_samples = 0;                  // 限制处理的 fixture 数量（0 表示全部）
@@ -42,22 +45,24 @@ struct Options {
 // 打印命令行用法说明
 void PrintUsage(const char* program) {
   std::cerr << "用法: " << program
-            << " <stage1.engine> <stage2.engine> <fixtures根目录> <输出根目录>"
+            << " <backbone.engine> <stage1.engine> <stage2.engine> <fixtures根目录> <输出根目录> <plugin.so>"
             << " [--max-samples N] [--fixture 名称] [--debug] [--skip-complete]\n";
 }
 
 // 解析命令行参数
 Options ParseOptions(int argc, char** argv) {
-  if (argc < 5) {
+  if (argc < 7) {
     PrintUsage(argv[0]);
     throw std::invalid_argument("参数不足");
   }
   Options options;
-  options.stage1_engine = argv[1];
-  options.stage2_engine = argv[2];
-  options.fixtures_root = argv[3];
-  options.output_root = argv[4];
-  for (int index = 5; index < argc; ++index) {
+  options.backbone_engine = argv[1];
+  options.stage1_engine = argv[2];
+  options.stage2_engine = argv[3];
+  options.fixtures_root = argv[4];
+  options.output_root = argv[5];
+  options.plugin = argv[6];
+  for (int index = 7; index < argc; ++index) {
     const std::string argument = argv[index];
     if (argument == "--skip-complete") {
       options.skip_complete = true;
@@ -81,6 +86,18 @@ Options ParseOptions(int argc, char** argv) {
     }
   }
   return options;
+}
+
+// 加载 TensorRT Plugin .so 文件
+void LoadPlugin(const std::filesystem::path& plugin_path) {
+  if (!std::filesystem::is_regular_file(plugin_path)) {
+    throw std::runtime_error("找不到 TensorRT plugin: " + plugin_path.string());
+  }
+  if (dlopen(plugin_path.c_str(), RTLD_NOW | RTLD_GLOBAL) == nullptr) {
+    const char* error = dlerror();
+    throw std::runtime_error("加载 TensorRT plugin 失败: " + plugin_path.string() +
+                             " (" + (error == nullptr ? "unknown" : error) + ")");
+  }
 }
 
 // 收集所有 fixture 目录并解析元信息
@@ -148,14 +165,14 @@ bool IsComplete(const std::filesystem::path& output_directory, bool require_debu
   return std::filesystem::is_regular_file(output_directory / "debug" / "debug_manifest.json");
 }
 
-// 运行单个 fixture：加载 features、pc_dep、calib，执行推理并保存输出
+// 运行单个 fixture：加载 image、pc_dep、calib，执行完整推理并保存输出
 void RunFixture(
     const Fixture& fixture,
     const std::filesystem::path& output_directory,
     NativePipeline& pipeline,
     bool debug) {
-  const Tensor features = tool_io::TensorFromNpy(
-      tool_io::LoadNpyFloat32(fixture.directory / "features.npy"), 64, 112, 200, "features");
+  const Tensor image = tool_io::TensorFromNpy(
+      tool_io::LoadNpyFloat32(fixture.directory / "image.npy"), 3, 448, 800, "image");
   const Tensor pc_dep = tool_io::TensorFromNpy(
       tool_io::LoadNpyFloat32(fixture.directory / "pc_dep.npy"), 3, 112, 200, "pc_dep");
   const Calibration calibration = tool_io::CalibrationFromNpy(
@@ -164,7 +181,8 @@ void RunFixture(
   config.original_width = fixture.original_width;
   config.original_height = fixture.original_height;
   centerfusion::trt_runtime::PipelineDebugOutputs debug_outputs;
-  const auto result = pipeline.Run(features, pc_dep, calibration, config, debug ? &debug_outputs : nullptr);
+  const auto result = pipeline.Run(
+      image, pc_dep, calibration, config, debug ? &debug_outputs : nullptr);
 
   std::filesystem::create_directories(output_directory);
   tool_io::WriteRaw(output_directory / "pc_hm.f32.bin", result.pc_hm.values);
@@ -203,6 +221,10 @@ void WriteSummary(
     throw std::runtime_error("无法写入批量汇总: " + path.string());
   }
   output << "{\n"
+         << "  \"backbone_engine\": \"" << JsonEscape(options.backbone_engine.string()) << "\",\n"
+         << "  \"stage1_engine\": \"" << JsonEscape(options.stage1_engine.string()) << "\",\n"
+         << "  \"stage2_engine\": \"" << JsonEscape(options.stage2_engine.string()) << "\",\n"
+         << "  \"plugin\": \"" << JsonEscape(options.plugin.string()) << "\",\n"
          << "  \"fixture_root\": \"" << JsonEscape(options.fixtures_root.string()) << "\",\n"
          << "  \"output_root\": \"" << JsonEscape(options.output_root.string()) << "\",\n"
          << "  \"selected_fixture_count\": " << discovered << ",\n"
@@ -221,14 +243,16 @@ void WriteSummary(
 
 }  // namespace
 
-// 批量程序：两个 engine 仅初始化一次，逐 fixture 复用推理上下文。
+// 批量程序：三个 engine 仅初始化一次，逐 fixture 复用推理上下文。
 int main(int argc, char** argv) {
   try {
     const Options options = ParseOptions(argc, argv);
     const std::vector<Fixture> fixtures =
         CollectFixtures(options.fixtures_root, options.max_samples, options.fixtures);
     std::filesystem::create_directories(options.output_root);
-    NativePipeline pipeline(options.stage1_engine.string(), options.stage2_engine.string());
+    LoadPlugin(options.plugin);
+    NativePipeline pipeline(
+        options.backbone_engine.string(), options.stage1_engine.string(), options.stage2_engine.string());
 
     int completed = 0;
     int skipped = 0;

@@ -39,16 +39,18 @@ struct PipelineDebugOutputs {
 // 封装 Stage 1/Stage 2 TensorRT engine 与 CPU 后处理链路。
 class NativePipeline {
  public:
-  NativePipeline(const std::string& stage1_engine_path, const std::string& stage2_engine_path);
+  NativePipeline(
+      const std::string& backbone_engine_path,
+      const std::string& stage1_engine_path,
+      const std::string& stage2_engine_path);
   ~NativePipeline();
 
   NativePipeline(const NativePipeline&) = delete;
   NativePipeline& operator=(const NativePipeline&) = delete;
 
-  // 输入 features、pc_dep、calib，返回 pc_hm 和最终检测结果。
-  // debug_outputs 非空时额外复制各阶段原始输出，仅用于单样本问题定位。
+  // 完整推理入口：Backbone image -> features -> Stage 1 -> Frustum -> Stage 2 -> decode。
   PipelineResult Run(
-      const Tensor& features,
+      const Tensor& image,
       const Tensor& pc_dep,
       const Calibration& calibration,
       const PipelineConfig& config,

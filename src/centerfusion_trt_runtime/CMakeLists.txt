@@ -66,10 +66,10 @@ add_executable(centerfusion_native_pipeline
   tools/native_pipeline_main.cpp
 )
 target_compile_features(centerfusion_native_pipeline PRIVATE cxx_std_17)
-target_link_libraries(centerfusion_native_pipeline PRIVATE centerfusion_trt_runtime)
+target_link_libraries(centerfusion_native_pipeline PRIVATE centerfusion_trt_runtime ${CMAKE_DL_LIBS})
 
 add_executable(centerfusion_native_batch_pipeline
   tools/native_batch_pipeline_main.cpp
 )
 target_compile_features(centerfusion_native_batch_pipeline PRIVATE cxx_std_17)
-target_link_libraries(centerfusion_native_batch_pipeline PRIVATE centerfusion_trt_runtime)
+target_link_libraries(centerfusion_native_batch_pipeline PRIVATE centerfusion_trt_runtime ${CMAKE_DL_LIBS})

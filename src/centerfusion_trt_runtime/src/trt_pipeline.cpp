@@ -198,36 +198,50 @@ void RequireNames(const std::vector<std::string>& actual, const std::vector<std:
 
 }  // namespace
 
-// NativePipeline 实现类：管理两个 TensorRT engine（Stage1 和 Stage2）
+// NativePipeline 实现类：管理各个 TensorRT engine
 class NativePipeline::Impl {
  public:
-  Impl(const std::string& stage1_path, const std::string& stage2_path)
-      : stage1(stage1_path), stage2(stage2_path) {
-    // 验证 engine 的 I/O 接口是否符合 CenterFusion 预期
+  Impl(
+      const std::string& backbone_path,
+      const std::string& stage1_path,
+      const std::string& stage2_path)
+      : backbone(backbone_path), stage1(stage1_path), stage2(stage2_path) {
+    ValidateStageEngines();
+  }
+
+  // 验证 engine 的 I/O 接口是否符合 CenterFusion 预期
+  void ValidateStageEngines() {
+    RequireNames(backbone.inputs(), {"image"}, "Backbone 输入");
+    RequireNames(backbone.outputs(), {"features"}, "Backbone 输出");
     RequireNames(stage1.inputs(), {"features"}, "Stage 1 输入");
-    RequireNames(stage1.outputs(),
-                 {"heatmap", "reg", "widthHeight", "depth", "rotation", "dimension", "amodal_offset"},
-                 "Stage 1 输出");
+    RequireNames(stage1.outputs(), {"heatmap", "reg", "widthHeight", "depth", "rotation", "dimension", "amodal_offset"}, "Stage 1 输出");
     RequireNames(stage2.inputs(), {"features", "pc_hm"}, "Stage 2 输入");
     RequireNames(stage2.outputs(), {"depth2", "rotation2", "velocity", "nuscenes_att"}, "Stage 2 输出");
   }
 
+  EngineRunner backbone;
   EngineRunner stage1;
   EngineRunner stage2;
 };
 
-NativePipeline::NativePipeline(const std::string& stage1_engine_path, const std::string& stage2_engine_path)
-    : impl_(std::make_unique<Impl>(stage1_engine_path, stage2_engine_path)) {}
+NativePipeline::NativePipeline(
+    const std::string& backbone_engine_path,
+    const std::string& stage1_engine_path,
+    const std::string& stage2_engine_path)
+    : impl_(std::make_unique<Impl>(backbone_engine_path, stage1_engine_path, stage2_engine_path)) {}
 
 NativePipeline::~NativePipeline() = default;
 
-// 完整推理流程：Stage1 → Frustum 关联 → Stage2 → 解码后处理
+// 完整推理流程：Backbone → Stage1 → Frustum 关联 → Stage2 → 解码后处理
 PipelineResult NativePipeline::Run(
-    const Tensor& features,
+    const Tensor& image,
     const Tensor& pc_dep,
     const Calibration& calibration,
     const PipelineConfig& config,
     PipelineDebugOutputs* debug_outputs) {
+  const auto backbone_output = impl_->backbone->Run({{"image", &image}});
+  const Tensor& features = backbone_output.at("features");
+
   // Stage 1 推理：检测头输出（热图、2D框、深度、朝向等）
   // 输出回传 CPU，供 Frustum 逻辑严格复现 Python 语义。
   const auto stage1_output = impl_->stage1.Run({{"features", &features}});
