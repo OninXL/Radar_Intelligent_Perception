@@ -31,18 +31,16 @@ PyTorch 参考为 `mAP=0.28972485`、`NDS=0.35549418`，差值分别为 `-4.74e-
 
 ```
 src/centerfusion_trt_runtime/
-├── include/centerfusion_trt_runtime/   # 公共头文件
-│   ├── trt_pipeline.hpp                # NativePipeline 主接口
-│   ├── plugins/                        # TensorRT 自定义算子头文件
-│   │   └── modulated_deform_conv_plugin.hpp
-│   └── tools/                          # 工具辅助头文件
-│       └── native_pipeline_io.hpp      # I/O 辅助函数
+├── include/centerfusion_trt_runtime/   # 对外公共接口
+│   └── trt_pipeline.hpp                # NativePipeline 主接口
 ├── src/                                # 核心实现
 │   └── trt_pipeline.cpp
 ├── plugins/                            # TensorRT 插件实现
 │   ├── modulated_deform_conv_plugin.cpp
+│   ├── modulated_deform_conv_plugin.hpp # 插件内部声明
 │   └── modulated_deform_conv_cuda.cu
 └── tools/                              # 命令行工具实现
+    ├── native_pipeline_io.hpp          # CLI 私有 I/O 辅助函数
     ├── native_pipeline_main.cpp
     └── native_batch_pipeline_main.cpp
 ```

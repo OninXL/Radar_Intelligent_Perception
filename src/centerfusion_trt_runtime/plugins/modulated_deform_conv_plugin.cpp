@@ -1,4 +1,4 @@
-#include "centerfusion_trt_runtime/plugins/modulated_deform_conv_plugin.hpp"
+#include "modulated_deform_conv_plugin.hpp"
 
 #include <cassert>
 #include <cstring>

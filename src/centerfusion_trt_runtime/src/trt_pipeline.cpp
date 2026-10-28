@@ -239,7 +239,7 @@ PipelineResult NativePipeline::Run(
     const Calibration& calibration,
     const PipelineConfig& config,
     PipelineDebugOutputs* debug_outputs) {
-  const auto backbone_output = impl_->backbone->Run({{"image", &image}});
+  const auto backbone_output = impl_->backbone.Run({{"image", &image}});
   const Tensor& features = backbone_output.at("features");
 
   // Stage 1 推理：检测头输出（热图、2D框、深度、朝向等）
