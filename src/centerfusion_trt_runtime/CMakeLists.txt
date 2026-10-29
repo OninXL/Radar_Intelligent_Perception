@@ -62,14 +62,25 @@ add_test(NAME centerfusion_dcn_plugin_smoke_test
   COMMAND centerfusion_dcn_plugin_smoke_test
 )
 
+add_executable(centerfusion_dcn_plugin_registry_test
+  tests/modulated_deform_conv_registry_test.cpp
+)
+target_compile_features(centerfusion_dcn_plugin_registry_test PRIVATE cxx_std_17)
+target_link_libraries(centerfusion_dcn_plugin_registry_test
+  PRIVATE ${TENSORRT_LIBRARY} CUDA::cudart
+)
+add_test(NAME centerfusion_dcn_plugin_registry_test
+  COMMAND centerfusion_dcn_plugin_registry_test $<TARGET_FILE:centerfusion_dcn_plugin>
+)
+
 add_executable(centerfusion_native_pipeline
   tools/native_pipeline_main.cpp
 )
 target_compile_features(centerfusion_native_pipeline PRIVATE cxx_std_17)
-target_link_libraries(centerfusion_native_pipeline PRIVATE centerfusion_trt_runtime ${CMAKE_DL_LIBS})
+target_link_libraries(centerfusion_native_pipeline PRIVATE centerfusion_trt_runtime CUDA::cudart)
 
 add_executable(centerfusion_native_batch_pipeline
   tools/native_batch_pipeline_main.cpp
 )
 target_compile_features(centerfusion_native_batch_pipeline PRIVATE cxx_std_17)
-target_link_libraries(centerfusion_native_batch_pipeline PRIVATE centerfusion_trt_runtime ${CMAKE_DL_LIBS})
+target_link_libraries(centerfusion_native_batch_pipeline PRIVATE centerfusion_trt_runtime CUDA::cudart)

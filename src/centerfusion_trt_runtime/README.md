@@ -94,13 +94,12 @@ ctest --test-dir build/centerfusion_trt_runtime \
   -R centerfusion_dcn_plugin_smoke_test --output-on-failure
 ```
 
-TensorRT 10 的 `--dynamicPlugins` 入口要求新式 `getCreators` 导出；本插件目前使用
-legacy `IPluginV2DynamicExt` creator。因此构建 symbolic backbone 时需要在 parser 启动前
-预加载该库：
+`centerfusion_dcn_plugin` 使用 TensorRT 10 推荐的 `IPluginV3` / `IPluginCreatorV3One`，并导出
+`getCreators`。构建 symbolic backbone 时通过 `--dynamicPlugins` 加载该库：
 
 ```bash
-LD_PRELOAD=$PWD/build/centerfusion_trt_runtime/libcenterfusion_dcn_plugin.so \
-  /usr/src/tensorrt/bin/trtexec \
+/usr/src/tensorrt/bin/trtexec \
+  --dynamicPlugins=build/centerfusion_trt_runtime/libcenterfusion_dcn_plugin.so \
   --onnx=output/server/onnx/mini_val_CAM_FRONT_187/backbone_symbolic/backbone.onnx \
   --memPoolSize=workspace:2048 \
   --noTF32 --skipInference \
@@ -108,7 +107,9 @@ LD_PRELOAD=$PWD/build/centerfusion_trt_runtime/libcenterfusion_dcn_plugin.so \
 ```
 
 该 backbone ONNX 是静态 `[1,3,448,800]` 输入，构建时不要传 `--shapes`。生成或反序列化
-该 engine 的应用程序也必须在 TensorRT runtime 创建前加载同一个 `.so`。
+该 engine 的应用程序也必须在 TensorRT runtime 创建前通过 `IPluginRegistry::loadLibrary` 加载同一个
+`.so`；本目录的两个 native CLI 已完成该注册。V2 legacy 插件构建的
+旧 engine 与 V3 插件 ABI 不兼容，必须重新构建。
 
 已有 backbone engine 时，使用固定 fixture 验证输出特征：
 

@@ -2,7 +2,8 @@
 #include "native_pipeline_io.hpp"
 
 #include <algorithm>
-#include <dlfcn.h>
+#include <NvInfer.h>
+
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -93,10 +94,10 @@ void LoadPlugin(const std::filesystem::path& plugin_path) {
   if (!std::filesystem::is_regular_file(plugin_path)) {
     throw std::runtime_error("找不到 TensorRT plugin: " + plugin_path.string());
   }
-  if (dlopen(plugin_path.c_str(), RTLD_NOW | RTLD_GLOBAL) == nullptr) {
-    const char* error = dlerror();
-    throw std::runtime_error("加载 TensorRT plugin 失败: " + plugin_path.string() +
-                             " (" + (error == nullptr ? "unknown" : error) + ")");
+  // 通过 TensorRT 的 IPluginRegistry 接口加载插件库
+  nvinfer1::IPluginRegistry* registry = ::getPluginRegistry();
+  if (registry == nullptr || registry->loadLibrary(plugin_path.c_str()) == nullptr) {
+    throw std::runtime_error("加载或注册 TensorRT plugin 失败: " + plugin_path.string());
   }
 }
 
