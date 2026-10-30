@@ -2,12 +2,13 @@
 使用 features 和 TRT stage1 后经过 frustum 输出的 pc_hm 在 TRT 跑 Stage2 并输出，校验推理输出与 PyTorch 原始输出是否一致
 
 使用示例:
-    python scripts/verify_stage2_tensorrt.py \
-        --engine <stage2 TensorRT .engine 引擎文件路径> \
-        --features <backbone 输出的特征文件路径 (由 export_onnx_modules 导出)> \
-        --pc-hm <TRT stage1 后经过 frustum 输出的 pc_hm 文件路径> \
-        --fixture-dir <由 export_fixture 导出的目录 (内部包含 .npy 文件及 PyTorch 的导出参考值)>
-        --output-dir <生成文件导出路径>
+    python scripts/verify/verify_stage2_tensorrt.py \
+        --engine <stage2 engine 路径> \
+        --features <features.npy 路径> \
+        --pc-hm <pc_hm_reconstructed.npy 路径> \
+        --fixture-dir <fixture 目录> \
+        --output-dir <stage2 输出 stage2_tensorrt_outputs.npz 及对比结果导出目录> \
+        --fail-on-mismatch
 """
 import argparse
 import json

@@ -1,7 +1,7 @@
 """
-CenterFusion torchvision DCNv2 的ONNX导出桥接脚本
-自定义算子仅保留窄边界：offset预测、split/concat、sigmoid仍使用标准ONNX算子
-TensorRT插件仅需实现调制可变形卷积核心计算逻辑
+CenterFusion torchvision DCNv2 的 ONNX 导出桥接脚本
+offset 预测、split/concat、sigmoid 仍使用标准ONNX算子
+TensorRT 插件仅需实现调制可变形卷积核心计算逻辑
 """
 from torch.onnx import register_custom_op_symbolic, symbolic_helper
 

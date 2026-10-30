@@ -7,19 +7,25 @@ CenterFusion 流程拆分:
 4.stage2: 输入 feature 和 pc_hm -> 输出融合后第二阶段预测结果
 
 使用示例：
-    python scripts/export_onnx_modules.py \
-        --cfg <CenterFusion 配置文件路径> \
-        --fixture-dir <由 export_fixture 导出的目录 (内部包含 .npy 文件及 PyTorch 的导出参考值)> \
-        --output-dir <生成文件导出路径> \
-        --verify
+    python scripts/export/export_onnx_modules.py \
+        --cfg <centerfusion_debug.yaml 路径> \
+        --fixture-dir <fixture 目录> \
+        --output-dir <onnx 导出目录> \
+        --attempt-backbone --register-dcn-symbolic --require-backbone --verify
 """
 import argparse
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
 import torch
 from torch import nn
+
+SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_ROOT))
+
 from onnx_deform_conv import (
     CUSTOM_DOMAIN,
     CUSTOM_OP_TYPE,

@@ -4,18 +4,23 @@
 用于确认`getPcFrustumHeatmap`本身逻辑正确性
 
 使用示例:
-    python scripts/verify_frustum_association.py \
-        --fixture-dir <由 export_fixture 导出的目录 (内部包含 .npy 文件及 PyTorch 的导出参考值)> \
-        --stage1-outputs <stage1 输出的 .npz 文件路径 (可以是 PyTorch 输出或 TensorRT 输出的)> \
-        --output-dir <生成文件导出路径> \
-        --device cuda
+    python scripts/verify/verify_frustum_association.py \
+        --fixture-dir <fixture 目录> \
+        --stage1-outputs <stage1_tensorrt_outputs.npz 路径> \
+        --output-dir <Frustum 输出 pc_hm_reconstructed.npy 及对比结果导出目录>
 """
 
 import argparse
 import json
+import sys
+from pathlib import Path
 
 import numpy as np
 import torch
+
+SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_ROOT))
 
 from _centerfusion import (
     CENTERFUSION_ROOT,

@@ -5,18 +5,9 @@
 所需的输入和元数据。
 
 示例：
-    # 先以两个 sample_token 验证目录结构和磁盘占用。
-    python scripts/export_batch_reference_fixtures.py \
-        --checkpoint <CenterFusion 的模型权重路径 (.pt/.pth)> \
-        --split mini_val --max-samples 2 \
-        --output-dir <生成 fixture 文件导出路径>
-
-    # 导出整个 mini_val，并额外保存 Stage 1/2 的 PyTorch head 输出用于深度排障。
-    python scripts/export_batch_reference_fixtures.py \
-        --checkpoint <CenterFusion 的模型权重路径 (.pt/.pth)> \
+    python scripts/export/export_batch_reference_fixtures.py \
         --split mini_val \
-        --output-dir <生成 fixture 文件导出路径> \
-        --save-head-outputs
+        --output-dir <批量 fixtures 导出目录>
 
 注意：本脚本只在具备完整 CenterFusion、checkpoint 和 nuScenes 数据集的服务器端运行；
 它不构建 TensorRT engine，也不应在 Orin 上运行。
@@ -24,12 +15,17 @@
 import argparse
 import json
 import shutil
+import sys
 from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import torch
+
+SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_ROOT))
 
 from _centerfusion import (
     CENTERFUSION_ROOT,

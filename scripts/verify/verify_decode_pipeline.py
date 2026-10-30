@@ -3,20 +3,27 @@
 最终将解码结果与导出 fixture 时从完整 PyTorch 模型捕获的 decoded_outputs.npz 进行对比验证。
 
 使用示例:
-    python scripts/verify_decode_pipeline.py \
-        --fixture-dir <由 export_fixture 导出的目录 (内部包含 .npy 文件及 PyTorch 的导出参考值) \
-        --stage1-outputs <由 TRT 推理的 stage1 输出(.npz)> \
-        --stage2-outputs <由 TRT 推理的 stage2 输出(.npz)> \
-        --output-dir <生成文件导出路径>
+    python scripts/verify/verify_decode_pipeline.py \
+        --fixture-dir <fixture 目录> \
+        --stage1-outputs <stage1_tensorrt_outputs.npz 路径> \
+        --stage2-outputs <stage2_tensorrt_outputs.npz 路径> \
+        --output-dir <decode 输出及其对比结果导出目录> \
+        --visualize \
+        --fail-on-mismatch
 """
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
 import torch
 import yaml
+
+SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_ROOT))
 
 from _centerfusion import bootstrap_centerfusion, input_path, output_path
 

@@ -2,11 +2,13 @@
 验证 TensorRT Backbone engine 的 image -> features 输出
 
 示例:
-    python scripts/verify_backbone_tensorrt.py \
-        --engine <backbone TensorRT .engine 引擎文件路径> \
-        --image <image.npy 文件路径> \
-        --reference <reference features.npy 文件路径> \
-        --plugin <DCN 插件.so 文件路径>
+    python scripts/verify/verify_backbone_tensorrt.py \
+        --engine <backbone engine 路径> \
+        --image <image.npy 路径> \
+        --reference <参考 features.npy 路径> \
+        --plugin build/centerfusion_trt_runtime/libcenterfusion_dcn_plugin.so \
+        --output-dir <backbone 输出 backbone_tensorrt_features.npy 及对比结果导出目录> \
+        --fail-on-mismatch
 """
 import argparse
 import ctypes

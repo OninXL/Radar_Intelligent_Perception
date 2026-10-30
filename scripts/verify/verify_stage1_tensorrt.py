@@ -2,11 +2,12 @@
 使用 fixture 基准数据在 TensorRT 推理引擎跑 Stage1 并输出，校验推理输出与 PyTorch 原始输出是否一致
 
 使用示例:
-    python scripts/verify_stage1_tensorrt.py \
-        --engine <stage1 TensorRT .engine 引擎文件路径> \
-        --features <backbone 输出的特征文件路径 (由 export_onnx_modules 导出)> \
-        --fixture-dir <由 export_fixture 导出的目录 (内部包含 .npy 文件及 PyTorch 的导出参考值)>
-        --output-dir <生成文件导出路径>
+    python scripts/verify/verify_stage1_tensorrt.py \
+        --engine <stage1 engine 路径> \
+        --features <features.npy 路径> \
+        --fixture-dir <fixture 目录> \
+        --output-dir <stage1 输出 stage1_tensorrt_outputs.npz 及对比结果导出目录> \
+        --fail-on-mismatch
 """
 import argparse
 import json

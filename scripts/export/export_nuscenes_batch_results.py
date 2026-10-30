@@ -5,23 +5,24 @@ fixture清单保存了CenterFusion评估器使用的相机内参与自车位姿�
 使用同一套相机到全局坐标系的转换逻辑
 
 示例：
-    python scripts/export_nuscenes_batch_results.py \
-        --fixtures-root <批量 fixture 根目录> \
-        --source pytorch \
-        --output-path <文件导出路径>/results.json
-
-    python scripts/export_nuscenes_batch_results.py \
-        --fixtures-root <批量 fixture 根目录> \
-        --native-root <原生 C++ detections.json 根目录> \
+    python scripts/export/export_nuscenes_batch_results.py \
+        --fixtures-dir <批量导出的 fixtures 目录> \
+        --native-dir <批量样本完整 TRT 推理输出目录> \
         --source native \
-        --output-path <文件导出路径>/native_results.json
+        --output <xxx.json 结果导出路径（最终文件自己取名）>
 """
 import argparse
 import json
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 import numpy as np
 import torch
+
+SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_ROOT))
+
 from _centerfusion import bootstrap_centerfusion, input_path, output_path
 bootstrap_centerfusion()
 from dataset.datasets.nuscenes import nuScenes
@@ -51,10 +52,10 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="导出PyTorch或C++原生批量检测结果，生成nuScenes官方results.json文件。"
     )
-    parser.add_argument("--fixtures-root", required=True, help="batch_manifest.json 所在的 fixture 根目录")
+    parser.add_argument("--fixtures-dir", required=True, help="batch_manifest.json 所在的 fixture 根目录")
     parser.add_argument("--source", required=True, choices=("pytorch", "native"))
-    parser.add_argument("--native-root", help="原生 C++ detections.json 根目录；--source native 时必填")
-    parser.add_argument("--output-path", required=True, help="输出官方 nuScenes results.json 文件")
+    parser.add_argument("--native-dir", help="原生 C++ detections.json 根目录；--source native 时必填")
+    parser.add_argument("--output", required=True, help="输出官方 nuScenes results.json 文件")
     parser.add_argument(
         "--confidence-threshold",
         type=float,
@@ -159,15 +160,15 @@ def convert_item(row, fixture_manifest):
 def main():
     """主逻辑：读取批量fixture，过滤检测结果，转换并输出nuScenes评估json"""
     args = parse_args()
-    fixtures_root = input_path(args.fixtures_root)
-    native_root = input_path(args.native_root) if args.native_root else None
-    destination = output_path(args.output_path)
+    fixtures_root = input_path(args.fixtures_dir)
+    native_root = input_path(args.native_dir) if args.native_dir else None
+    destination = output_path(args.output)
     manifest_path = fixtures_root / "batch_manifest.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(manifest_path)
     # native模式校验目录参数
     if args.source == "native" and (native_root is None or not native_root.is_dir()):
-        raise ValueError("--source native 时 --native-root 必须指向有效目录")
+        raise ValueError("--source native 时 --native-dir 必须指向有效目录")
     # 置信度阈值范围校验
     if args.confidence_threshold is not None and not 0.0 <= args.confidence_threshold <= 1.0:
         raise ValueError("--confidence-threshold 必须在 [0, 1] 内")

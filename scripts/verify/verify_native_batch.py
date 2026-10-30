@@ -1,24 +1,29 @@
 """
-批量验证 CenterFusion 原生后半段输出与 PyTorch fixture 参考的一致性
-输入是服务器端批量 fixture 与 Orin C++ batch runner 的输出目录。每个 fixture 输出三类结论：
+批量验证 TRT 推理输出与 PyTorch 输出参考的一致性
+每个 fixture 输出三类结论：
 1. 全部 Top-K 的严格回归结果，用于发现低分候选重排和浮点漂移；
 2. score >= CONF_THRESH 的最终检测结果，用于判断实际业务输出是否变化；
 3. C++ Frustum 的 pc_hm.f32.bin 与 pc_hm_reference.npy 的独立结果；
 
 示例：
-    python scripts/verify_native_batch.py \
-        --fixtures-root <批量 fixture 根目录> \
-        --native-root <C++ batch runner 的输出根目录> \
+    python scripts/verify/verify_native_batch.py \
+        --fixtures-dir <批量导出的 fixtures 目录> \
+        --native-dir <批量样本完整 TRT 推理输出目录> \
         --output-dir <验证报告目录> \
-        --fail-on-mismatch
+        --max-samples <可选的 sample 数量>
 """
 import argparse
 import json
+import sys
 from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 import yaml
+
+SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_ROOT))
 
 from _centerfusion import input_path, output_path
 
@@ -49,8 +54,8 @@ PEDESTRIAN_CLASSES = {6}
 def parse_args():
     """解析批量验证参数。"""
     parser = argparse.ArgumentParser(description="Verify native batch outputs against PyTorch fixtures.")
-    parser.add_argument("--fixtures-root", required=True, help="服务器端 batch_manifest.json 所在目录")
-    parser.add_argument("--native-root", required=True, help="C++ batch runner 的输出根目录")
+    parser.add_argument("--fixtures-dir", required=True, help="服务器端 batch_manifest.json 所在目录")
+    parser.add_argument("--native-dir", required=True, help="C++ batch runner 的输出根目录")
     parser.add_argument("--output-dir", required=True, help="验证报告目录")
     parser.add_argument("--max-samples", type=int, default=None, help="只检查前 N 个 sample_token")
     parser.add_argument("--atol", type=float, default=1e-3, help="非像素字段绝对误差")
@@ -245,8 +250,8 @@ def new_aggregate_entry():
 
 def main():
     args = parse_args()
-    fixtures_root = input_path(args.fixtures_root)
-    native_root = input_path(args.native_root)
+    fixtures_root = input_path(args.fixtures_dir)
+    native_root = input_path(args.native_dir)
     output_dir = output_path(args.output_dir)
     batch_manifest_path = fixtures_root / "batch_manifest.json"
     if not batch_manifest_path.is_file():

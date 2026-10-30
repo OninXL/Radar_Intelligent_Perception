@@ -3,22 +3,25 @@
 加载 nuScenes 指定样本，执行前向推理，导出输入张量、中间特征、模型输出与元数据
 
 使用示例：
-    python scripts/export_fixture.py \
-        --cfg <CenterFusion 的配置文件路径> \
-        --split mini_val \
-        --sample-token <选定的 sample_token> \
-        --sensor CAM_FRONT \
-        --checkpoint <CenterFusion 的模型权重路径 (.pt/.pth)> \
-        --output-dir <生成 fixture 文件导出路径>
+    python scripts/export/export_single_reference_fixture.py \
+        --sample-token <参考样本的 sample-token> \
+        --sensor <参考样本所在的传感器> \
+        --output-dir <fixture 导出目录>
 """
 import argparse
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
 import torch
+
+SCRIPTS_ROOT = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_ROOT))
+
 from _centerfusion import (
     CENTERFUSION_ROOT,
     OUTPUT_ROOT,
