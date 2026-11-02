@@ -38,3 +38,6 @@ wandb/
 *.log
 *.swp
 *~
+
+# third_party
+third_party/
