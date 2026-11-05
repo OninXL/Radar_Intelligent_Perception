@@ -1,12 +1,13 @@
 rtsp_image_receiver:
   ros__parameters:
     # 替换为手机 RTSP 推流地址，例如 rtsp://192.168.1.20:8554/live
-    rtsp_url: ""
+    rtsp_url: "rtsp://192.168.137.168:8554/live"
     image_topic: "/mobile/camera/image"
     frame_id: "mobile_camera"
-    # tcp 更稳定；低延迟且网络良好时可改为 udp。
+    # tcp 更稳定；低延迟且网络良好时可改为 udp
     rtsp_transport: "tcp"
     latency_ms: 100
     reconnect_interval_ms: 2000
-    # 留空时使用内置 H.264 解码管线。自定义管线必须包含 name=video_sink 的 BGR appsink。
+    # 留空时使用默认管线，自定义管线必须包含 name=video_sink 的 BGR appsink
+    # 默认为 rtspsrc -> rtph264depay -> h264parse -> nvv4l2decoder -> nvvidconv -> BGRx -> videoconvert -> BGR appsink
     gstreamer_pipeline: ""

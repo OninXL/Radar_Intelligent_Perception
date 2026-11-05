@@ -25,7 +25,8 @@ private:
   void stop_pipeline();
   bool handle_bus_messages();
   bool publish_sample(GstSample * sample);
-  std::string build_default_pipeline() const;
+  std::string build_default_pipeline();
+  static bool has_gstreamer_element(const char * factory_name);
   static std::string escape_gstreamer_string(const std::string & value);
 
   std::string rtsp_url_;
