@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <NvInfer.h>
+#include <chrono>
 
 #include <filesystem>
 #include <fstream>
@@ -167,7 +168,7 @@ bool IsComplete(const std::filesystem::path& output_directory, bool require_debu
 }
 
 // 运行单个 fixture：加载 image、pc_dep、calib，执行完整推理并保存输出
-void RunFixture(
+double RunFixture(
     const Fixture& fixture,
     const std::filesystem::path& output_directory,
     NativePipeline& pipeline,
@@ -182,8 +183,10 @@ void RunFixture(
   config.original_width = fixture.original_width;
   config.original_height = fixture.original_height;
   centerfusion::trt_runtime::PipelineDebugOutputs debug_outputs;
+  const auto inference_start = std::chrono::steady_clock::now();
   const auto result = pipeline.Run(
       image, pc_dep, calibration, config, debug ? &debug_outputs : nullptr);
+  const auto inference_end = std::chrono::steady_clock::now();
 
   std::filesystem::create_directories(output_directory);
   tool_io::WriteRaw(output_directory / "pc_hm.f32.bin", result.pc_hm.values);
@@ -192,6 +195,7 @@ void RunFixture(
   if (debug) {
     tool_io::WritePipelineDebugOutputs(output_directory / "debug", debug_outputs);
   }
+  return std::chrono::duration<double, std::milli>(inference_end - inference_start).count();
 }
 
 // JSON 字符串转义，避免换行和引号破坏 JSON 格式
@@ -257,6 +261,7 @@ int main(int argc, char** argv) {
 
     int completed = 0;
     int skipped = 0;
+    std::vector<std::pair<std::string, double>> timings;
     // 记录失败的 fixture 及其错误信息
     std::vector<std::pair<std::string, std::string>> failures;
     for (std::size_t index = 0; index < fixtures.size(); ++index) {
@@ -269,7 +274,8 @@ int main(int argc, char** argv) {
         continue;
       }
       try {
-        RunFixture(fixture, output_directory, pipeline, options.debug);
+        const double inference_ms = RunFixture(fixture, output_directory, pipeline, options.debug);
+        timings.emplace_back(fixture.directory.filename().string(), inference_ms);
         ++completed;
         std::cout << '[' << (index + 1) << '/' << fixtures.size() << "] 完成 "
                   << fixture.directory.filename().string() << '\n';
@@ -282,6 +288,12 @@ int main(int argc, char** argv) {
     WriteSummary(
         options.output_root / "batch_run_summary.json", options, static_cast<int>(fixtures.size()), completed, skipped,
         failures);
+    std::ofstream timing_output(options.output_root / "inference_timings.csv");
+    if (!timing_output) throw std::runtime_error("无法写入推理耗时文件");
+    timing_output << "fixture,inference_ms\n";
+    for (const auto& timing : timings) {
+      timing_output << timing.first << ',' << timing.second << '\n';
+    }
     std::cout << "批量运行结束: 完成=" << completed << " 跳过=" << skipped
               << " 失败=" << failures.size() << '\n';
     return failures.empty() ? 0 : 1;

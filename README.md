@@ -27,6 +27,17 @@ git clone --recursive https://github.com/HengWeiBin/CenterFusionDetect3D \
 - [CPU 后处理 README](src/centerfusion_cpu_postprocess/README.md)：C++ Frustum/decode 的接口、构建与测试。
 - [TensorRT Runtime README](src/centerfusion_trt_runtime/README.md)：Runtime 公共接口、张量契约、构建与测试。
 
+## Orin 性能结果
+
+在 Jetson Orin 上使用 FP32、`batch=1`、`448 x 800` 输入和 `workspace:1024` engine，完整运行
+486 路 `mini_val_model_last`  fixture，成功率为 100%。前 10 路用于预热后，完整链路平均延迟
+为 **498.48 ms/路**，P95 延迟为 **533.84 ms**，吞吐率为 **2.01 路/秒**。
+按六路相机顺序处理时，等效处理率为 **0.334 sample/秒**。测试期间平均板级功耗为 **10.98 W**，
+峰值为 **12.94 W**。
+
+延迟统计包含 TensorRT 数据搬运、Backbone、Stage 1、C++ Frustum、Stage 2 和 decode，不包含输入
+fixture 读取与结果写盘。
+
 ## 目录结构
 
 ```text

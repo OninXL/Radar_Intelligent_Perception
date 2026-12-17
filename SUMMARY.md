@@ -34,12 +34,39 @@ image -> Backbone -> features -> Stage 1 -> Frustum -> pc_hm -> Stage 2 -> decod
 完整 TRT 相对 PyTorch 的 mAP/NDS 差值分别为 `+0.0000863`、`+0.0001361`。所有误差项的绝对变化
 均小于 `0.0008`，未观察到由 Backbone、DCNv2 plugin 或后续链路造成的可观测精度退化。
 
+## Orin 部署性能
+
+在 Jetson Orin 上使用三个 TensorRT FP32 engine、`batch=1` 和 `448 x 800` 输入，运行完整的
+Backbone -> Stage 1 -> Frustum -> Stage 2 -> decode 链路。Backbone、Stage 1 和 Stage 2 均使用
+`--memPoolSize=workspace:1024` 构建。测试覆盖 `mini_val_model_last` 的 486 路 fixture，前
+10 路用于预热，不计入稳态延迟统计。
+
+| 指标 | 结果 |
+| --- | ---: |
+| 成功/失败 | 486 / 0 |
+| 稳态平均延迟 | 198.48 ms/路 |
+| 稳态中位数延迟 | 498.48 ms |
+| P95 延迟 | 533.81 ms |
+| 推理吞吐率 | 2.01 路/秒 |
+| 六路相机 sample 等效处理率 | 0.334 sample/秒，约 2.99 秒/sample |
+| 整批耗时（含输入读取和结果写盘） | 256.66 秒 |
+| 平均板级功耗 `VDD_IN` | 10.98 W |
+| 峰值板级功耗 `VDD_IN` | 12.94 W |
+| 单路图像能耗估算 | 5.92 J |
+
+延迟从 `NativePipeline::Run` 入口开始计时，包含 TensorRT H2D/D2H、CPU Frustum 和 decode，
+不包含 fixture 文件读取和结果写盘。功耗由 `tegrastats` 以 1 秒间隔采集。完整汇总、逐路延迟和
+原始功耗记录分别保存在
+`output/orin/performance/mini_val_model_last_1024mb/benchmark_summary.json`、
+`native_outputs/inference_timings.csv` 和 `tegrastats.log`。
+
 ## 脚本布局
 
 ```text
 scripts/
   export/    fixture、ONNX 与官方 results.json 导出
   verify/    模块、流水线与批量回归验证
+  benchmark/ Orin 端到端延迟、吞吐率与功耗统计
   _centerfusion.py  CenterFusion 与本地 nuScenes devkit 的共享路径引导
 ```
 
